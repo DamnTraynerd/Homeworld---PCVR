@@ -316,6 +316,9 @@ typedef enum
     VRW_CMD_GROUP_RECALL,
     VRW_CMD_GROUP_STORE,
 
+    /* PC VR: cycle the view-distance preset (how far ships are drawn) */
+    VRW_CMD_VIEW_DISTANCE,
+
     VRW_CMD_COUNT
 } vrworldcommand;
 
@@ -333,6 +336,13 @@ bool32 vrWorldCommand(vrworldcommand cmd, sdword arg);
 
 /* Number of ships stored in a hotkey group, for labelling the group wheel */
 sdword vrWorldGroupSize(sdword group);
+
+/* View distance: the multiple of the original game's draw distance. Clamped
+   to [1, VR_VIEW_DISTANCE_MAX]; the cycle steps through the presets. */
+#define VR_VIEW_DISTANCE_MAX 10.0f
+real32 vrWorldViewDistance(void);
+void   vrWorldViewDistanceSet(real32 scale);
+void   vrWorldViewDistanceCycle(void);
 
 #endif /* HW_ENABLE_VR */
 

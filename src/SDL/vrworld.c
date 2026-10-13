@@ -17,6 +17,7 @@
 
 #ifdef HW_ENABLE_VR
 
+#include "Tweak.h"
 #include "vrworld.h"
 
 #include <math.h>
@@ -563,6 +564,48 @@ sdword vrWorldGroupSize(sdword group)
     return selHotKeyGroup[group].numShips;
 }
 
+/* View distance: RENDER_VIEW_DISTANCE_SCALE scales both the render-list cull
+   and its fade (UnivUpdate.c reads it every frame), so changing it here takes
+   effect on the next frame. The far clip plane is NOT touched - it is sized
+   once for VR_VIEW_DISTANCE_MAX in Camera.c. */
+real32 vrWorldViewDistance(void)
+{
+    return RENDER_VIEW_DISTANCE_SCALE;
+}
+
+void vrWorldViewDistanceSet(real32 scale)
+{
+    if (!(scale >= 1.0f))
+    {
+        scale = 1.0f;
+    }
+    if (scale > VR_VIEW_DISTANCE_MAX)
+    {
+        scale = VR_VIEW_DISTANCE_MAX;
+    }
+    RENDER_VIEW_DISTANCE_SCALE = scale;
+    SDL_Log("VR: view distance %.0fx", scale);
+}
+
+void vrWorldViewDistanceCycle(void)
+{
+    static real32 const presets[] = { 3.0f, 6.0f, VR_VIEW_DISTANCE_MAX };
+    sdword i, count = (sdword)(sizeof(presets) / sizeof(presets[0]));
+    real32 now = RENDER_VIEW_DISTANCE_SCALE;
+
+    /* the next preset above the current value, wrapping to the first; a value
+       set from the command line between presets steps to the next one up */
+    for (i = 0; i < count; i++)
+    {
+        if (presets[i] > now + 0.01f)
+        {
+            vrWorldViewDistanceSet(presets[i]);
+            return;
+        }
+    }
+    vrWorldViewDistanceSet(presets[0]);
+}
+
 /* The wheel's special-ability wedge fires a target-less special, which a
    Salvage Corvette cannot perform - salvaging needs something to salvage.
    clWrapSpecial now drops them rather than dereferencing the NULL target
@@ -624,6 +667,8 @@ bool32 vrWorldCommandEnabled(vrworldcommand cmd, sdword arg)
             return vrWorldGroupSize(arg) > 0;
         case VRW_CMD_GROUP_STORE:
             return selSelected.numShips > 0;
+        case VRW_CMD_VIEW_DISTANCE:
+            return TRUE;
         default:
             break;
     }
@@ -880,6 +925,9 @@ bool32 vrWorldCommand(vrworldcommand cmd, sdword arg)
 
         case VRW_CMD_GROUP_RECALL: return vrwGroupRecall(arg);
         case VRW_CMD_GROUP_STORE:  return vrwGroupStore(arg);
+        case VRW_CMD_VIEW_DISTANCE:
+            vrWorldViewDistanceCycle();
+            return TRUE;
 
         default:
             return FALSE;

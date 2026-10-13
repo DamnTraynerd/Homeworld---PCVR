@@ -54,7 +54,13 @@ real32 CAMERA_CLIP_NEAR        = 1.0f;
    objects would enter the render list and fade in only to be clipped by the
    far plane. Costs almost nothing in depth precision, which is dominated by
    the near plane - resolution goes as z^2 / (near * 2^24). */
-#ifdef HW_ENABLE_VR
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+/* PC VR: sized for the largest view-distance setting (VR_VIEW_DISTANCE_MAX,
+   10x) and left fixed, because the background (BTG.c) takes its radius from
+   this once at load - so the range setting may change at runtime but this
+   must not. A far plane further than the current range needs is harmless. */
+real32 CAMERA_CLIP_FAR         = 350000.0f;
+#elif defined(HW_ENABLE_VR)
 real32 CAMERA_CLIP_FAR         = 105000.0f;
 #else
 real32 CAMERA_CLIP_FAR         = 35000.0f;

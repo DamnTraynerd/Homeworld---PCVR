@@ -2155,7 +2155,13 @@ static vrwheelpage const vrWheelPage[VR_WHEEL_PAGE_COUNT] = {
         { "Research",   VRW_CMD_RESEARCH,   0, -1 },
         { "Hyperspace", VRW_CMD_HYPERSPACE, 0, -1 },
     }},
+#ifdef HW_VR_GL4ES
     { "VIEW", 7, {
+#else
+    /* PC VR adds the draw-distance preset, appended so the existing wedges
+       keep their order */
+    { "VIEW", 8, {
+#endif
         { "Mothership", VRW_CMD_MOTHERSHIP, 0, -1, FALSE },
         { "Next focus", VRW_CMD_FOCUS_NEXT, 0, -1, FALSE },
         { "Closer",     VRW_CMD_SCALE_UP,   0, -1, TRUE },
@@ -2163,6 +2169,10 @@ static vrwheelpage const vrWheelPage[VR_WHEEL_PAGE_COUNT] = {
         { "Sensors",    VRW_CMD_SENSORS,    0, -1, FALSE },
         { "Further",    VRW_CMD_SCALE_DOWN, 0, -1, TRUE },
         { "Prev focus", VRW_CMD_FOCUS_PREV, 0, -1, FALSE },
+#ifndef HW_VR_GL4ES
+        /* label is rewritten with the current setting when drawn */
+        { "Range",      VRW_CMD_VIEW_DISTANCE, 0, -1, FALSE },
+#endif
     }},
     /* group labels are rewritten per frame with their ship counts */
     { "GROUPS", 10, {
@@ -2412,6 +2422,11 @@ static void vrCardDrawWheel(vrcard const* card)
             {
                 sprintf(text, "%s", slot->label);
             }
+            label = text;
+        }
+        else if (slot->cmd == VRW_CMD_VIEW_DISTANCE)
+        {
+            sprintf(text, "%s %.0fx", slot->label, (double)vrWorldViewDistance());
             label = text;
         }
         vrWheelPointAt(cx, cy, angle, labelR, &x, &y);

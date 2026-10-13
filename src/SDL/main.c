@@ -46,6 +46,9 @@
 #include "Key.h"
 #include "LaunchMgr.h"
 #include "main.h"
+#ifdef HW_ENABLE_VR
+#include "vrworld.h"
+#endif
 #include "mainrgn.h"
 #include "Memory.h"
 #include "mouse.h"
@@ -342,6 +345,19 @@ int RegisterCommandLine(char *commandLine)
 /*-----------------------------------------------------------------------------
     Command-line parsing functions called when a certain flags are set
 -----------------------------------------------------------------------------*/
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+bool32 ViewDistanceSet(char *string)
+{
+    float scale = 0.0f;
+
+    if (sscanf(string, "%f", &scale) == 1)
+    {
+        vrWorldViewDistanceSet((real32)scale);
+    }
+    return TRUE;
+}
+
+#endif
 bool32 HeapSizeSet(char *string)
 {
     sscanf(string, "%d", &MemoryHeapSize);
@@ -647,6 +663,9 @@ commandoption commandOptions[] =
 
     entryComment("SYSTEM OPTIONS"), //-----------------------------------------------------
     entryFnParam("/heap",           HeapSizeSet,                        " <n> - Sets size of global memory heap to [n]."),
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+    entryFnParam("/viewDistance",   ViewDistanceSet,                    " <n> - VR: draw ships up to [n] times the original distance (1-10, default 6)."),
+#endif
     entryFnParam("/bigoverride",    fileOverrideBigPathSet,             " <path> - Sets path to search for opening files."),
     entryFnParam("/CDpath",         fileCDROMPathSet,                   " <path> - Sets path to CD-ROM in case of ambiguity."),
     entryFnParam("/settingspath",   fileUserSettingsPathSet,            " <path> - Sets the path to store settings, saved games, and screenshots (defaults to ~/.homeworld)."),

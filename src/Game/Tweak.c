@@ -77,7 +77,12 @@ real32 ROLLCRAZYHI = 10.0f;
    formation. Applied at BOTH the render-list cull and the render fade, which
    have to agree - render.c even carries a comment about a multiplier that was
    removed precisely because the two had drifted apart. */
-#ifdef HW_ENABLE_VR
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+/* PC VR: GPU headroom the Quest does not have, and the tabletop view is where
+   a longer reach pays off. Adjustable in-game (View wheel, Range) and with
+   /viewDistance. The far plane in Camera.c is sized for the largest setting. */
+real32 RENDER_VIEW_DISTANCE_SCALE = 6.0f;
+#elif defined(HW_ENABLE_VR)
 real32 RENDER_VIEW_DISTANCE_SCALE = 3.0f;
 #else
 real32 RENDER_VIEW_DISTANCE_SCALE = 1.0f;
