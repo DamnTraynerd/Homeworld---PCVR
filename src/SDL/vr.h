@@ -46,6 +46,9 @@ void vrEyeApplyView(void);
    (AutoLOD polygon counts etc.) must only accumulate in the mono pass. */
 bool32 vrEyePassActive(void);
 
+/* Pixels per degree at the centre of the current eye pass, or 0 outside one. */
+real32 vrEyePixelsPerDegree(void);
+
 /* Keep the head out of the next rgluLookAt, for code that needs the game
    camera on its own. Restore with the value Suspend returned. */
 bool32 vrEyeViewSuspend(void);

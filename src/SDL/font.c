@@ -32,6 +32,18 @@
 #define GLFONT_Y_SPACING     4
 #define GLFONT_X_SPACING     4
 
+/* Glyph sampling. Point sampling keeps the 1999 bitmap fonts pixel-exact on a
+   monitor. On PC VR the glyphs are magnified onto panels and then resampled
+   again by the compositor, where point-sampled staircases read as jagged,
+   shimmering text; linear sampling gives clean edges instead. Safe because
+   glyphs are packed with GLFONT_X/Y_SPACING transparent gaps, so filtering
+   cannot bleed one into the next. (The Quest build is left as it was.) */
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+#define GLFONT_FILTER        GL_LINEAR
+#else
+#define GLFONT_FILTER        GL_NEAREST
+#endif
+
 #ifdef _MACOSX_FIX_MISC
     // requires tga.h or equivalent
     #define GLFONT_OUTPUT_TARGAS 0
@@ -347,8 +359,8 @@ glfontheader* glfontCreate(fontheader* header, fontheader* newHeader)
                 }
 #endif
 
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GLFONT_FILTER);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GLFONT_FILTER);
 
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
@@ -396,8 +408,8 @@ glfontheader* glfontCreate(fontheader* header, fontheader* newHeader)
                     glfontWritePage(header, glfont->numPages, page, data);
                 }
 #endif
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GLFONT_FILTER);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GLFONT_FILTER);
 
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);

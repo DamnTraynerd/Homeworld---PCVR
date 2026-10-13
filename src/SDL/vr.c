@@ -4353,6 +4353,25 @@ bool32 vrEyeProjection(real32 zNear, real32 zFar)
     return TRUE;
 }
 
+/* Pixel density of the eye pass in progress, at the centre of the view, or 0
+   outside one. For sizing things the engine sizes in pixels (star points)
+   so they cover the same angle whatever the headset's resolution. */
+real32 vrEyePixelsPerDegree(void)
+{
+    real32 span;
+
+    if (!vr.eyeActive || vr.eyeWidth <= 0)
+    {
+        return 0.0f;
+    }
+    span = tanf(vr.eyeFov.angleRight) - tanf(vr.eyeFov.angleLeft);
+    if (!(span > 0.0f))
+    {
+        return 0.0f;
+    }
+    return ((real32)vr.eyeWidth / span) * (3.14159265f / 180.0f);
+}
+
 void vrEyeApplyView(void)
 {
     if (vr.eyeActive && !vr.eyeViewSuspended)

@@ -1376,6 +1376,22 @@ void rndBackgroundRender(real32 radius, Camera* camera, bool32 bDrawStars)
             glColorPointer(4, GL_UNSIGNED_BYTE, 16, (GLubyte*)stararray);
             glVertexPointer(3, GL_FLOAT, 16, ((GLubyte*)stararray) + 4);
         }
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+        /* The sizes above are picked from the UI resolution, which says
+           nothing about the pixels a headset eye actually has. A smoothed
+           1-pixel point is the worst case for shimmer - it flickers as head
+           motion carries it across pixel boundaries - so in an eye pass size
+           stars by angle instead: about 0.09 and 0.22 degrees, what 1.0 and
+           2.5 pixels covered at the game's 1024-wide original resolution. */
+        real32 vrStarPpd = blends ? vrEyePixelsPerDegree() : 0.0f;
+
+        if (vrStarPpd > 0.0f)
+        {
+            real32 size = vrStarPpd * 0.088f;
+
+            glPointSize(size < 1.5f ? 1.5f : (size > 3.0f ? 3.0f : size));
+        }
+#endif
         glDrawArrays(GL_POINTS, 0, universe.star3dinfo->Num3dStars - NUM_BIG_STARS);
 
         if (blends && pointSize)
@@ -1397,6 +1413,14 @@ void rndBackgroundRender(real32 radius, Camera* camera, bool32 bDrawStars)
             }
         }
 
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+        if (vrStarPpd > 0.0f)
+        {
+            real32 size = vrStarPpd * 0.22f;
+
+            glPointSize(size < 2.5f ? 2.5f : (size > 6.0f ? 6.0f : size));
+        }
+#endif
         //draw big stars
         glDrawArrays(GL_POINTS, (universe.star3dinfo->Num3dStars - NUM_BIG_STARS), NUM_BIG_STARS);
         glDisableClientState(GL_COLOR_ARRAY);

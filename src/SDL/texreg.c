@@ -9,6 +9,7 @@
 #include "glinc.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "Debug.h"
 #include "Memory.h"
 #include "Twiddle.h"
@@ -124,6 +125,38 @@ sdword trNoPalMaxBytes = 20 * 1024 * 1024;
 =============================================================================*/
 
 void trNoPalReadjustWithoutPending(void);
+
+/*-----------------------------------------------------------------------------
+    Name        : trAnisotropy
+    Description : Anisotropic filtering level for new mipmapped textures. The
+                  engine used a fixed 8x; desktop GPUs all offer 16x for
+                  nothing, and VR looks at hulls edge-on far more often than
+                  a monitor does. Embedded/ES paths keep 8x.
+    Return      : the level to pass to GL_TEXTURE_MAX_ANISOTROPY_EXT
+----------------------------------------------------------------------------*/
+static real32 trAnisotropy(void)
+{
+#if defined(HW_ENABLE_GLES) || defined(HW_VR_GL4ES) || defined(__EMSCRIPTEN__)
+    return 8.0f;
+#else
+    static real32 level = 0.0f;
+
+    if (level == 0.0f)
+    {
+        GLfloat maxLevel = 0.0f;
+        char const* extensions = (char const*)glGetString(GL_EXTENSIONS);
+
+        if (extensions != NULL
+            && (strstr(extensions, "GL_EXT_texture_filter_anisotropic") != NULL
+                || strstr(extensions, "GL_ARB_texture_filter_anisotropic") != NULL))
+        {
+            glGetFloatv(0x84FF /* GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT */, &maxLevel);
+        }
+        level = (maxLevel >= 8.0f) ? (maxLevel > 16.0f ? 16.0f : maxLevel) : 8.0f;
+    }
+    return level;
+#endif
+}
 
 /*-----------------------------------------------------------------------------
     Name        : trReload
@@ -1236,7 +1269,7 @@ udword trPalettedTextureCreate(ubyte *data, color *palette, sdword width, sdword
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     }
-    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 8);
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, trAnisotropy());
     glGenerateMipmap(GL_TEXTURE_2D);
     
     if (tempData != NULL)
@@ -1315,7 +1348,7 @@ udword trRGBTextureCreate(color *data, sdword width, sdword height, bool32 useAl
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     }
-    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 8);
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, trAnisotropy());
     glGenerateMipmap(GL_TEXTURE_2D);
     
     if (tempData != NULL)
@@ -3842,7 +3875,7 @@ void trNoPalTexImage(ubyte* data, ubyte* palette, sdword width, sdword height)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     }
-    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 8);
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, trAnisotropy());
     glGenerateMipmap(GL_TEXTURE_2D);
     
     memFree(rgba);
