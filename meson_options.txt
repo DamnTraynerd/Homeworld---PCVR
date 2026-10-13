@@ -21,7 +21,7 @@ option(
 
 option(
 	'vr',
-	description: 'Toggle HW_ENABLE_VR. Build the OpenXR VR mode (Android only): the engine renders through gl4es on an ES 3.x context and presents via OpenXR. Mutually exclusive with the gles option.',
+	description: 'Toggle HW_ENABLE_VR. Build the OpenXR VR mode. On Android (Quest, Steam Frame) the engine renders through gl4es on an ES 3.x context; on Windows (PC VR) it uses desktop OpenGL. Mutually exclusive with the gles option.',
 	type: 'boolean',
 	value: false,
 )
@@ -38,4 +38,18 @@ option(
 	description: 'Toggle HW_ENABLE_NETWORK. Build the LAN and direct-address multiplayer transport (src/SDL/lan.c). Without it every titan* entry point is a stub and no game can be hosted or joined.',
 	type: 'boolean',
 	value: true,
+)
+
+option(
+	'openxr_include',
+	description: 'Windows VR builds: directory containing openxr/openxr.h (the OpenXR-SDK include directory).',
+	type: 'string',
+	value: '',
+)
+
+option(
+	'openxr_libdir',
+	description: 'Windows VR builds: directory containing the openxr_loader import library.',
+	type: 'string',
+	value: '',
 )

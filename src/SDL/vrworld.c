@@ -1274,17 +1274,17 @@ static blob* vrwSensorsPick(vrwray const* ray, SpaceObjRotImpTarg** outShip,
    brush, so they should look the same while in progress. */
 static void vrwSweepTrailRecord(vrwray const* ray)
 {
-    vector far;
+    vector farEdge;
 
     if (!(vrw.sweepReach > 0.0f))
     {
         return;
     }
-    far.x = ray->origin.x + ray->dir.x * vrw.sweepReach;
-    far.y = ray->origin.y + ray->dir.y * vrw.sweepReach;
-    far.z = ray->origin.z + ray->dir.z * vrw.sweepReach;
+    farEdge.x = ray->origin.x + ray->dir.x * vrw.sweepReach;
+    farEdge.y = ray->origin.y + ray->dir.y * vrw.sweepReach;
+    farEdge.z = ray->origin.z + ray->dir.z * vrw.sweepReach;
     if (vrw.sweepTrailCount == 0
-        || vrwDistance(&far, &vrw.sweepTrail[vrw.sweepTrailCount - 1])
+        || vrwDistance(&farEdge, &vrw.sweepTrail[vrw.sweepTrailCount - 1])
            > vrw.sweepReach * 0.02f)
     {
         if (vrw.sweepTrailCount >= VRW_SWEEP_TRAIL)
@@ -1299,7 +1299,7 @@ static void vrwSweepTrailRecord(vrwray const* ray)
             }
             vrw.sweepTrailCount = i;
         }
-        vrw.sweepTrail[vrw.sweepTrailCount++] = far;
+        vrw.sweepTrail[vrw.sweepTrailCount++] = farEdge;
     }
 }
 

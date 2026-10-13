@@ -77,7 +77,9 @@
 
 #ifdef HW_ENABLE_VR
 #include <stdlib.h>
+#ifdef HW_VR_GL4ES
 #include "gl4esinit.h"
+#endif
 #include "vr.h"
 #include "vrworld.h"
 #endif
@@ -147,7 +149,7 @@ static sdword rndHint = 0;
 
 SDL_Window *sdlwindow=NULL;
 SDL_GLContext glcontext;
-#if !defined(HW_ENABLE_GLES) && !defined(HW_ENABLE_VR)
+#if !defined(HW_ENABLE_GLES) && !defined(HW_VR_GL4ES)
 
 #ifndef __EMSCRIPTEN__
 PFNGLBINDBUFFERPROC glBindBuffer = 0;
@@ -888,7 +890,18 @@ bool32 setupPixelFormat()
     HRESULT hr = SetProcessDPIAware();
 #endif
 
-#if defined(HW_ENABLE_VR)
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+    /* PC VR: a default (compatibility) desktop context, so the engine's GL 1.x
+       runs natively and the GL 3.0 framebuffer calls the VR layer blits with
+       are available too. Full RGBA8 for the same reason as the gl4es path. */
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE,   24);
+    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    SDL_GL_SetAttribute(SDL_GL_RED_SIZE,     8);
+    SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE,   8);
+    SDL_GL_SetAttribute(SDL_GL_BLUE_SIZE,    8);
+    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE,   8);
+#elif defined(HW_ENABLE_VR)
     /* gl4es renders the game's GL 1.x over ES2-compatible calls; an
        ES 3.0 context satisfies both gl4es and the OpenXR runtime. */
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -980,7 +993,7 @@ bool32 setupPixelFormat()
 
     SDL_GL_MakeCurrent(sdlwindow, glcontext);
 
-#ifdef HW_ENABLE_VR
+#ifdef HW_VR_GL4ES
     /* Must run before the first real GL call: gl4es translates the game's
        GL 1.x onto the ES context that is now current. */
     setenv("LIBGL_ES", "2", 1);
@@ -1012,7 +1025,7 @@ bool32 setupPixelFormat()
 	lastDepth  = MAIN_WindowDepth;
 	lastFull   = fullScreen;
 
-#if !defined(__EMSCRIPTEN__) && !defined(HW_ENABLE_GLES) && !defined(HW_ENABLE_VR)
+#if !defined(__EMSCRIPTEN__) && !defined(HW_ENABLE_GLES) && !defined(HW_VR_GL4ES)
     glBindBuffer = SDL_GL_GetProcAddress("glBindBuffer");
     glDeleteBuffers = SDL_GL_GetProcAddress("glDeleteBuffers");
     glGenBuffers = SDL_GL_GetProcAddress("glGenBuffers");

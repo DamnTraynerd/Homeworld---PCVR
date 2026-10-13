@@ -297,7 +297,7 @@ static inline void glArrayElement(GLint i) {
 #include <GL/glew.h>
 #include <SDL2/SDL_opengl.h>
 
-#elif defined(HW_ENABLE_VR)
+#elif defined(HW_VR_GL4ES)
 
 /* gl4es provides the complete GL 1.x API (including the VBO and mipmap
    entry points below) as real exported functions; nothing to load. */

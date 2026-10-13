@@ -18,18 +18,46 @@
 
 #include <math.h>
 #include <string.h>
-#include <dlfcn.h>
 
 #include <SDL2/SDL.h>
-#include <jni.h>
-#include <EGL/egl.h>
 
 #include "glinc.h"
 
-#define XR_USE_PLATFORM_ANDROID
-#define XR_USE_GRAPHICS_API_OPENGL_ES
+/* Two graphics bindings share this file:
+     Android (Quest, Steam Frame APK): gl4es over an EGL OpenGL ES 3.0 context
+     Windows (PC VR):                  native desktop OpenGL through WGL
+   Everything platform-specific is confined to the loader, instance, session
+   and raw-GL setup below; the swapchain image type is aliased so the rest of
+   the file is shared. */
+#if defined(__ANDROID__)
+    #include <dlfcn.h>
+    #include <jni.h>
+    #include <EGL/egl.h>
+    #define XR_USE_PLATFORM_ANDROID
+    #define XR_USE_GRAPHICS_API_OPENGL_ES
+#elif defined(_WIN32)
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+    #endif
+    #include <windows.h>
+    #include <unknwn.h>
+    #define XR_USE_PLATFORM_WIN32
+    #define XR_USE_GRAPHICS_API_OPENGL
+#else
+    #error "VR is implemented for Android and Windows only"
+#endif
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
+
+#if defined(XR_USE_GRAPHICS_API_OPENGL_ES)
+    typedef XrSwapchainImageOpenGLESKHR VrSwapchainImage;
+    #define VR_TYPE_SWAPCHAIN_IMAGE XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR
+    #define VR_GL_ENABLE_EXTENSION  XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME
+#else
+    typedef XrSwapchainImageOpenGLKHR VrSwapchainImage;
+    #define VR_TYPE_SWAPCHAIN_IMAGE XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_KHR
+    #define VR_GL_ENABLE_EXTENSION  XR_KHR_OPENGL_ENABLE_EXTENSION_NAME
+#endif
 
 /* GL enums vr.c cares about; not in the GL 1.x headers the game uses. */
 #ifndef GL_RGBA8
@@ -184,7 +212,7 @@ typedef enum
 typedef struct {
     XrSwapchain  swapchain;
     uint32_t     imageCount;
-    XrSwapchainImageOpenGLESKHR images[VR_MAX_SWAPCHAIN_IMAGES];
+    VrSwapchainImage images[VR_MAX_SWAPCHAIN_IMAGES];
     sdword       winWidth, winHeight;   /* layout size, logical UI pixels */
     sdword       texWidth, texHeight;   /* swapchain size */
     real32       widthMetres;
@@ -206,7 +234,7 @@ typedef struct {
     XrSwapchain  swapchain;
     XrSwapchain  eyeSwapchain[VR_EYE_COUNT];
     uint32_t     eyeImageCount[VR_EYE_COUNT];
-    XrSwapchainImageOpenGLESKHR eyeImages[VR_EYE_COUNT][VR_MAX_SWAPCHAIN_IMAGES];
+    VrSwapchainImage eyeImages[VR_EYE_COUNT][VR_MAX_SWAPCHAIN_IMAGES];
     sdword       eyeWidth, eyeHeight;
     bool32       eyeActive;         /* inside a per-eye world render pass */
     bool32       eyeViewSuspended;  /* rebuilding a lookat without the head */
@@ -215,7 +243,7 @@ typedef struct {
     XrCompositionLayerProjectionView projViews[VR_EYE_COUNT];
     XrCompositionLayerProjection projLayer;
     uint32_t     imageCount;
-    XrSwapchainImageOpenGLESKHR images[VR_MAX_SWAPCHAIN_IMAGES];
+    VrSwapchainImage images[VR_MAX_SWAPCHAIN_IMAGES];
     sdword       width, height;
     XrSessionState state;
     bool32       sessionRunning;
@@ -330,6 +358,8 @@ static void vrLogResult(char const* what, XrResult result)
             return FALSE;                           \
         }                                           \
     }
+
+#if defined(__ANDROID__)
 
 /*-----------------------------------------------------------------------------
     OpenXR requires the Android loader to know the JavaVM and activity
@@ -489,6 +519,96 @@ static bool32 vrCreateSession(void)
     return TRUE;
 }
 
+#else /* _WIN32: desktop OpenGL through WGL */
+
+/* The desktop loader needs no initialisation. */
+static bool32 vrInitLoader(void)
+{
+    return TRUE;
+}
+
+static bool32 vrCreateInstance(void)
+{
+    XrInstanceCreateInfo createInfo;
+    static char const* extensions[] = {
+        XR_KHR_OPENGL_ENABLE_EXTENSION_NAME,
+    };
+    XrSystemGetInfo systemInfo;
+
+    memset(&createInfo, 0, sizeof(createInfo));
+    createInfo.type = XR_TYPE_INSTANCE_CREATE_INFO;
+    strncpy(createInfo.applicationInfo.applicationName, "Homeworld", XR_MAX_APPLICATION_NAME_SIZE - 1);
+    strncpy(createInfo.applicationInfo.engineName, "GoK", XR_MAX_ENGINE_NAME_SIZE - 1);
+    createInfo.applicationInfo.applicationVersion = 1;
+    createInfo.applicationInfo.apiVersion = XR_API_VERSION_1_0;
+    createInfo.enabledExtensionCount = sizeof(extensions) / sizeof(extensions[0]);
+    createInfo.enabledExtensionNames = extensions;
+
+    VR_CHECK("xrCreateInstance", xrCreateInstance(&createInfo, &vr.instance));
+
+    memset(&systemInfo, 0, sizeof(systemInfo));
+    systemInfo.type = XR_TYPE_SYSTEM_GET_INFO;
+    systemInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+    VR_CHECK("xrGetSystem", xrGetSystem(vr.instance, &systemInfo, &vr.systemId));
+
+    return TRUE;
+}
+
+static bool32 vrCreateSession(void)
+{
+    PFN_xrGetOpenGLGraphicsRequirementsKHR getRequirements = NULL;
+    XrGraphicsRequirementsOpenGLKHR requirements;
+    XrGraphicsBindingOpenGLWin32KHR binding;
+    XrSessionCreateInfo createInfo;
+    XrReferenceSpaceCreateInfo spaceInfo;
+    HDC dc = wglGetCurrentDC();
+    HGLRC context = wglGetCurrentContext();
+
+    if (dc == NULL || context == NULL)
+    {
+        SDL_Log("VR: no current WGL context");
+        return FALSE;
+    }
+
+    /* Mandatory before session creation */
+    VR_CHECK("get xrGetOpenGLGraphicsRequirementsKHR",
+             xrGetInstanceProcAddr(vr.instance, "xrGetOpenGLGraphicsRequirementsKHR",
+                                   (PFN_xrVoidFunction*)&getRequirements));
+    memset(&requirements, 0, sizeof(requirements));
+    requirements.type = XR_TYPE_GRAPHICS_REQUIREMENTS_OPENGL_KHR;
+    VR_CHECK("xrGetOpenGLGraphicsRequirementsKHR",
+             getRequirements(vr.instance, vr.systemId, &requirements));
+    SDL_Log("VR: runtime wants GL %d.%d - %d.%d",
+            XR_VERSION_MAJOR(requirements.minApiVersionSupported),
+            XR_VERSION_MINOR(requirements.minApiVersionSupported),
+            XR_VERSION_MAJOR(requirements.maxApiVersionSupported),
+            XR_VERSION_MINOR(requirements.maxApiVersionSupported));
+
+    memset(&binding, 0, sizeof(binding));
+    binding.type = XR_TYPE_GRAPHICS_BINDING_OPENGL_WIN32_KHR;
+    binding.hDC = dc;
+    binding.hGLRC = context;
+
+    memset(&createInfo, 0, sizeof(createInfo));
+    createInfo.type = XR_TYPE_SESSION_CREATE_INFO;
+    createInfo.next = &binding;
+    createInfo.systemId = vr.systemId;
+    VR_CHECK("xrCreateSession", xrCreateSession(vr.instance, &createInfo, &vr.session));
+
+    memset(&spaceInfo, 0, sizeof(spaceInfo));
+    spaceInfo.type = XR_TYPE_REFERENCE_SPACE_CREATE_INFO;
+    spaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+    spaceInfo.poseInReferenceSpace.orientation.w = 1.0f;
+    VR_CHECK("xrCreateReferenceSpace", xrCreateReferenceSpace(vr.session, &spaceInfo, &vr.space));
+
+    spaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+    VR_CHECK("xrCreateReferenceSpace (view)", xrCreateReferenceSpace(vr.session, &spaceInfo, &vr.viewSpace));
+
+    return TRUE;
+}
+
+#endif /* platform session setup */
+
 /* v rotated by quaternion q */
 static void vrQuatRotate(XrQuaternionf q, XrVector3f v, XrVector3f* out)
 {
@@ -573,7 +693,7 @@ static bool32 vrCreateSwapchain(void)
 
     for (i = 0; i < VR_MAX_SWAPCHAIN_IMAGES; i++)
     {
-        vr.images[i].type = XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR;
+        vr.images[i].type = VR_TYPE_SWAPCHAIN_IMAGE;
     }
     VR_CHECK("xrEnumerateSwapchainImages",
              xrEnumerateSwapchainImages(vr.swapchain, VR_MAX_SWAPCHAIN_IMAGES, &vr.imageCount,
@@ -582,6 +702,7 @@ static bool32 vrCreateSwapchain(void)
     return TRUE;
 }
 
+#if defined(__ANDROID__)
 static bool32 vrLoadRawGles(void)
 {
     void* handle = dlopen("libGLESv2.so", RTLD_NOW | RTLD_GLOBAL);
@@ -610,6 +731,30 @@ static bool32 vrLoadRawGles(void)
     vr.rawGetString = (rawGlGetString_t)dlsym(handle, "glGetString");
     return TRUE;
 }
+#else
+/* Desktop: no gl4es in the way, so these are simply the context's own GL
+   entry points. glBlitFramebuffer and friends are GL 3.0, which opengl32.dll
+   does not export, so they come through the driver like any extension. */
+static bool32 vrLoadRawGles(void)
+{
+    vr.rawGetIntegerv = (rawGlGetIntegerv_t)SDL_GL_GetProcAddress("glGetIntegerv");
+    vr.rawGetError = (rawGlGetError_t)SDL_GL_GetProcAddress("glGetError");
+    vr.rawGenFramebuffers = (rawGlGenFramebuffers_t)SDL_GL_GetProcAddress("glGenFramebuffers");
+    vr.rawBindFramebuffer = (rawGlBindFramebuffer_t)SDL_GL_GetProcAddress("glBindFramebuffer");
+    vr.rawFramebufferTexture2D = (rawGlFramebufferTexture2D_t)SDL_GL_GetProcAddress("glFramebufferTexture2D");
+    vr.rawBlitFramebuffer = (rawGlBlitFramebuffer_t)SDL_GL_GetProcAddress("glBlitFramebuffer");
+    vr.rawDeleteFramebuffers = (rawGlDeleteFramebuffers_t)SDL_GL_GetProcAddress("glDeleteFramebuffers");
+    if (!vr.rawGetIntegerv || !vr.rawGetError || !vr.rawGenFramebuffers || !vr.rawBindFramebuffer
+        || !vr.rawFramebufferTexture2D || !vr.rawBlitFramebuffer || !vr.rawDeleteFramebuffers)
+    {
+        SDL_Log("VR: the GL driver lacks framebuffer objects (GL 3.0)");
+        return FALSE;
+    }
+    vr.rawDisable = (rawGlDisable_t)SDL_GL_GetProcAddress("glDisable");
+    vr.rawGetString = (rawGlGetString_t)SDL_GL_GetProcAddress("glGetString");
+    return TRUE;
+}
+#endif
 
 /*-----------------------------------------------------------------------------
     Name        : vrConfigureColorSpace
@@ -649,7 +794,13 @@ static void vrConfigureColorSpace(void)
         return;
     }
     extensions = vr.rawGetString(VR_GL_EXTENSIONS);
-    if (extensions == NULL || strstr((char const*)extensions, "GL_EXT_sRGB_write_control") == NULL)
+    /* ES needs EXT_sRGB_write_control to switch the write conversion off.
+       Desktop GL has always had the switch (GL_FRAMEBUFFER_SRGB, off by
+       default) via ARB/EXT_framebuffer_sRGB. */
+    if (extensions == NULL
+        || (strstr((char const*)extensions, "GL_EXT_sRGB_write_control") == NULL
+            && strstr((char const*)extensions, "GL_ARB_framebuffer_sRGB") == NULL
+            && strstr((char const*)extensions, "GL_EXT_framebuffer_sRGB") == NULL))
     {
         SDL_Log("VR: no EXT_sRGB_write_control, keeping the linear swapchain "
                 "(midtones will read bright)");
@@ -781,6 +932,55 @@ static bool32 vrCreateActions(void)
     suggested.suggestedBindings = bindings;
     VR_CHECK("xrSuggestInteractionProfileBindings",
              xrSuggestInteractionProfileBindings(vr.instance, &suggested));
+
+#ifdef _WIN32
+    /* PC runtimes can remap Touch bindings onto other controllers, but an
+       explicit Index profile is more dependable. The layout is identical
+       except that the left hand's X/Y are A/B there. Optional: a runtime that
+       rejects it still has the Touch bindings above. */
+    {
+        XrActionSuggestedBinding indexBindings[32];
+        uword j;
+
+        for (j = 0; j < bindingCount; j++)
+        {
+            char path[128];
+            char const* src = NULL;
+            XrPath original = bindings[j].binding;
+            uint32_t len = 0;
+
+            indexBindings[j].action = bindings[j].action;
+            if (XR_FAILED(xrPathToString(vr.instance, original, sizeof(path), &len, path)))
+            {
+                indexBindings[j].binding = original;
+                continue;
+            }
+            if (strcmp(path, "/user/hand/left/input/x/click") == 0)
+            {
+                src = "/user/hand/left/input/a/click";
+            }
+            else if (strcmp(path, "/user/hand/left/input/y/click") == 0)
+            {
+                src = "/user/hand/left/input/b/click";
+            }
+            if (src != NULL)
+            {
+                xrStringToPath(vr.instance, src, &indexBindings[j].binding);
+            }
+            else
+            {
+                indexBindings[j].binding = original;
+            }
+        }
+        xrStringToPath(vr.instance, "/interaction_profiles/valve/index_controller", &profilePath);
+        suggested.interactionProfile = profilePath;
+        suggested.suggestedBindings = indexBindings;
+        if (XR_FAILED(xrSuggestInteractionProfileBindings(vr.instance, &suggested)))
+        {
+            SDL_Log("VR: Index bindings rejected; relying on Touch remapping");
+        }
+    }
+#endif
 
     memset(&attachInfo, 0, sizeof(attachInfo));
     attachInfo.type = XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO;
@@ -1682,7 +1882,7 @@ static bool32 vrCardSwapchain(sdword index)
     }
     for (i = 0; i < VR_MAX_SWAPCHAIN_IMAGES; i++)
     {
-        card->images[i].type = XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR;
+        card->images[i].type = VR_TYPE_SWAPCHAIN_IMAGE;
     }
     if (XR_FAILED(xrEnumerateSwapchainImages(card->swapchain,
                                              VR_MAX_SWAPCHAIN_IMAGES,
@@ -4327,7 +4527,7 @@ static bool32 vrCreateStereoSwapchains(void)
                  xrCreateSwapchain(vr.session, &createInfo, &vr.eyeSwapchain[i]));
         for (j = 0; j < VR_MAX_SWAPCHAIN_IMAGES; j++)
         {
-            vr.eyeImages[i][j].type = XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR;
+            vr.eyeImages[i][j].type = VR_TYPE_SWAPCHAIN_IMAGE;
         }
         VR_CHECK("xrEnumerateSwapchainImages (eye)",
                  xrEnumerateSwapchainImages(vr.eyeSwapchain[i], VR_MAX_SWAPCHAIN_IMAGES,
