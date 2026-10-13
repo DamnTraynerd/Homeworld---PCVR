@@ -2,9 +2,18 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.7"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.7.1"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.7.1 — diagnostics
+- Everything the game reports is written to `homeworld-log.txt` next to the
+  .exe (previously lost on Windows), including all "VR:" lines.
+- On a crash, `crash-report.txt` records exactly where in the code it
+  happened, so crashes can be traced and fixed.
+- Hidden `/crashTest` launch option deliberately crashes at start-up, to check
+  the crash report works.
+- No gameplay changes.
 
 ## 0.7 — anti-aliasing, version numbers
 - 4x multisample anti-aliasing on the 3D world at full headset resolution.

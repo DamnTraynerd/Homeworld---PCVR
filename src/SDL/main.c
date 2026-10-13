@@ -46,6 +46,9 @@
 #include "Key.h"
 #include "LaunchMgr.h"
 #include "main.h"
+#ifdef _WIN32
+#include <io.h>
+#endif
 #ifdef HW_ENABLE_VR
 #include "vr.h"
 #include "vrworld.h"
@@ -358,6 +361,15 @@ bool32 ViewDistanceSet(char *string)
     return TRUE;
 }
 
+
+bool32 CrashTestEnable(char *string)
+{
+    /* volatile so the compiler cannot reason the fault away */
+    volatile int* nowhere = NULL;
+
+    *nowhere = 1;
+    return TRUE;
+}
 
 bool32 VrMsaaSet(char *string)
 {
@@ -677,6 +689,7 @@ commandoption commandOptions[] =
     entryFnParam("/heap",           HeapSizeSet,                        " <n> - Sets size of global memory heap to [n]."),
 #if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
     entryFnParam("/viewDistance",   ViewDistanceSet,                    " <n> - VR: draw ships up to [n] times the original distance (1-10, default 6)."),
+    entryFnHidden("/crashTest",     CrashTestEnable,                    " - deliberately crash at start-up, to check crash-report.txt."),
     entryFnParam("/vrMSAA",         VrMsaaSet,                          " <n> - VR: anti-aliasing samples per pixel (0 = off, 2, 4 default, 8)."),
 #endif
     entryFnParam("/bigoverride",    fileOverrideBigPathSet,             " <path> - Sets path to search for opening files."),
@@ -2079,6 +2092,134 @@ void mainCleanupAfterVideo(void)
     }
 }
 
+#ifdef _WIN32
+/*-----------------------------------------------------------------------------
+    Windows diagnostics: a log file and a crash report.
+
+    A Windows GUI program's stdout and stderr go nowhere, and SDL_Log goes to
+    the debugger, so everything the game and the VR layer report was lost.
+    Both are sent to homeworld-log.txt in the working directory (the game's
+    folder when launched normally).
+
+    On a crash, crash-report.txt gets the exception, the faulting address and
+    a stack walk, each frame as module+offset. Offsets into homeworld.exe map
+    back to source with addr2line against the matching build's debug copy.
+    The filter returns EXCEPTION_CONTINUE_SEARCH, so Windows still handles the
+    crash as it otherwise would.
+----------------------------------------------------------------------------*/
+#include <dbghelp.h>
+
+static void mainWinLogOutput(void* userdata, int category, SDL_LogPriority priority,
+                             const char* message)
+{
+    fprintf(stdout, "%s\n", message);
+}
+
+static void mainWinDescribeAddress(FILE* f, char const* label, DWORD64 address)
+{
+    HMODULE module = NULL;
+    char path[MAX_PATH] = "?";
+    char const* name = path;
+    char const* slash;
+
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                           | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCSTR)(ULONG_PTR)address, &module))
+    {
+        GetModuleFileNameA(module, path, sizeof(path));
+        slash = strrchr(path, '\\');
+        if (slash != NULL)
+        {
+            name = slash + 1;
+        }
+    }
+    fprintf(f, "%s%s+0x%llx  (0x%llx)\n", label, name,
+            (unsigned long long)(address - (DWORD64)(ULONG_PTR)module),
+            (unsigned long long)address);
+}
+
+static void mainWinWriteReport(FILE* f, EXCEPTION_POINTERS* ep)
+{
+    EXCEPTION_RECORD* er = ep->ExceptionRecord;
+    CONTEXT context = *ep->ContextRecord;
+    STACKFRAME64 frame;
+    HANDLE process = GetCurrentProcess();
+    HANDLE thread = GetCurrentThread();
+    int i;
+
+    fprintf(f, "\n==== CRASH ====\n");
+#ifdef HW_PCVR_VERSION
+    fprintf(f, "Homeworld: Unbound %s, PC VR build %s\n", HW_UNBOUND_VERSION, HW_PCVR_VERSION);
+#endif
+    fprintf(f, "Exception 0x%08lx, thread %lu\n",
+            (unsigned long)er->ExceptionCode, (unsigned long)GetCurrentThreadId());
+    mainWinDescribeAddress(f, "At ", (DWORD64)(ULONG_PTR)er->ExceptionAddress);
+    if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2)
+    {
+        fprintf(f, "Access violation %s address 0x%llx\n",
+                er->ExceptionInformation[0] == 0 ? "reading"
+                : er->ExceptionInformation[0] == 1 ? "writing" : "executing",
+                (unsigned long long)er->ExceptionInformation[1]);
+    }
+
+    fprintf(f, "Stack:\n");
+    memset(&frame, 0, sizeof(frame));
+    frame.AddrPC.Offset = context.Rip;
+    frame.AddrPC.Mode = AddrModeFlat;
+    frame.AddrFrame.Offset = context.Rbp;
+    frame.AddrFrame.Mode = AddrModeFlat;
+    frame.AddrStack.Offset = context.Rsp;
+    frame.AddrStack.Mode = AddrModeFlat;
+    for (i = 0; i < 48; i++)
+    {
+        if (!StackWalk64(IMAGE_FILE_MACHINE_AMD64, process, thread, &frame, &context,
+                         NULL, SymFunctionTableAccess64, SymGetModuleBase64, NULL)
+            || frame.AddrPC.Offset == 0)
+        {
+            break;
+        }
+        mainWinDescribeAddress(f, "  ", frame.AddrPC.Offset);
+    }
+    fprintf(f, "==== END ====\n");
+    fflush(f);
+}
+
+static LONG WINAPI mainWinCrashFilter(EXCEPTION_POINTERS* ep)
+{
+    static volatile LONG reported = 0;
+    FILE* report;
+
+    /* one report, even if the walk itself faults */
+    if (InterlockedExchange(&reported, 1) != 0)
+    {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    SymInitialize(GetCurrentProcess(), NULL, TRUE);
+    report = fopen("crash-report.txt", "w");
+    if (report != NULL)
+    {
+        mainWinWriteReport(report, ep);
+        fclose(report);
+    }
+    mainWinWriteReport(stdout, ep);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+static void mainInstallWindowsDiagnostics(void)
+{
+    if (freopen("homeworld-log.txt", "w", stdout) != NULL)
+    {
+        /* Windows has no line buffering; unbuffered so nothing is lost
+           in a crash */
+        setvbuf(stdout, NULL, _IONBF, 0);
+        _dup2(_fileno(stdout), _fileno(stderr));
+        setvbuf(stderr, NULL, _IONBF, 0);
+        SDL_LogSetOutputFunction(mainWinLogOutput, NULL);
+    }
+    SetUnhandledExceptionFilter(mainWinCrashFilter);
+}
+#endif
+
 #ifdef __ANDROID__
 /*-----------------------------------------------------------------------------
     Self-reported crash backtraces.
@@ -2394,6 +2535,9 @@ int main (int argc, char* argv[])
 
 #ifdef __ANDROID__
     mainInstallCrashHandler();      //before anything can crash
+#endif
+#ifdef _WIN32
+    mainInstallWindowsDiagnostics(); //log file and crash report, as early as possible
 #endif
 
 #ifdef _WIN32

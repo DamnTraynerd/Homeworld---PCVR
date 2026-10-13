@@ -206,6 +206,8 @@ if host_machine.system() == 'windows'
 	base_deps += [
 		meson.get_compiler('c').find_library('ws2_32'),
 		meson.get_compiler('c').find_library('iphlpapi'),
+		# crash report stack walks (main.c)
+		meson.get_compiler('c').find_library('dbghelp'),
 	]
 endif
 
