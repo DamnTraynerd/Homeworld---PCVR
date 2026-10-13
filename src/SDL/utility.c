@@ -3922,10 +3922,41 @@ char *utyGameSystemsInit(void)
     strLoadLanguage((strLanguageType) strCurLanguage); // load in the language strings for messages to player
                                                        // must be called after file stuff and memory stuff
 
-    // set the default player name based on the current language
+    // set the default player name: the desktop account name where there is
+    // one (so nobody joins a game as the language's placeholder name),
+    // otherwise the default for the current language
     if (utyName[0] == 0)
     {
-        strcpy(utyName, strGetString(strDefaultPlayerName));
+#ifndef __ANDROID__
+#ifdef _WIN32
+        char const* accountName = getenv("USERNAME");
+#else
+        char const* accountName = getenv("USER");
+#endif
+        sdword in, out = 0;
+
+        // keep printable ASCII the lobby accepts (no quotes, no controls)
+        for (in = 0; accountName != NULL && accountName[in] != 0
+                     && out < MAX_PERSONAL_NAME_LEN - 1; in++)
+        {
+            unsigned char c = (unsigned char)accountName[in];
+
+            if (c > 0x1F && c < 0x7F && c != 0x22 && c != 0x27)
+            {
+                utyName[out++] = (char)c;
+            }
+        }
+        utyName[out] = 0;
+        // an account name of one character, or none, is no better than the default
+        if (out < 2)
+        {
+            utyName[0] = 0;
+        }
+#endif
+        if (utyName[0] == 0)
+        {
+            strcpy(utyName, strGetString(strDefaultPlayerName));
+        }
     }
 
     utySet2(SS2_Strings);

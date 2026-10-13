@@ -3,6 +3,7 @@
 =============================================================================*/
 
 #include <stdio.h>
+#include <SDL2/SDL_log.h>
 #include <stdlib.h>
 #include <string.h>
 #include "Types.h"
@@ -885,6 +886,28 @@ void *memAllocFunctionANV(sdword length, udword flags, mempool *pool)
             newPointer = memAllocFunctionANV(length, flags, pool);
 #endif
             return(newPointer);
+        }
+
+        /* Always compiled, unlike the verbose diagnostics above: callers do not
+           check for NULL, so without this an exhausted heap shows up only as
+           an unexplained crash a moment later. Capped so a failing loop
+           cannot flood the log. */
+        {
+            static sdword memExhaustedReports = 0;
+
+            if (memExhaustedReports < 20)
+            {
+                memExhaustedReports++;
+                SDL_Log("MEMORY: heap exhausted - could not allocate %d bytes%s%s (heap is %d bytes)%s",
+                        (int)length,
+#if MEM_USE_NAMES
+                        " for ", name != NULL ? name : "?",
+#else
+                        "", "",
+#endif
+                        (int)pool->heapLength,
+                        memExhaustedReports == 20 ? "; further reports suppressed" : "");
+            }
         }
     }
     else

@@ -237,8 +237,10 @@ typedef struct
 
 typedef struct
 {
-	sdword status;
-	udword timeout;
+	/* Shared between the game thread and the audio thread: soundrestore()
+	   spin-waits on status, so it must be re-read every time. */
+	volatile sdword status;
+	volatile udword timeout;
 } SOUNDCOMPONENT;
 
 /* functions */

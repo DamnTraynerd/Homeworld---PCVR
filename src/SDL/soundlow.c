@@ -277,12 +277,24 @@ void soundrestore(void)
 	soundpause(TRUE);
 
 	soundinited = FALSE;
-#ifndef _WIN32
-	while (!((streamer.status == SOUND_FREE) && (mixer.status == SOUND_FREE)))
+	/* Wait for the audio thread to let go of the mixer and streamer before
+	   isoundmixerrestore() rebuilds them. This was skipped on Windows, a
+	   leftover from the original DirectSound path; SDL audio runs on a
+	   separate thread on every platform now. Bounded, so a device that never
+	   reports back (no audio output, say) cannot hang the game. */
 	{
-		SDL_Delay(0);
+		Uint32 waitStart = SDL_GetTicks();
+
+		while (!((streamer.status == SOUND_FREE) && (mixer.status == SOUND_FREE)))
+		{
+			if (SDL_GetTicks() - waitStart > 2000)
+			{
+				SDL_Log("SOUND: audio thread did not release the mixer within 2s; continuing");
+				break;
+			}
+			SDL_Delay(1);
+		}
 	}
-#endif
 
 	isoundmixerrestore();
 

@@ -480,7 +480,7 @@ static void gpSuggestSaveName(void)
         }
         strcpy(filename, SavedGamesPath);
         strcat(filename, candidate);
-        if (!fileExists(filename, 0))
+        if (!fileExists(filename, FF_UserSettingsPath))
         {
             break;
         }
@@ -868,7 +868,7 @@ void gpSaveGame(char *name, featom *atom)
         strcpy(filename,SavedGamesPath);
         strcat(filename,gpTextEntryName);
 
-        if (fileExists(filename,0))
+        if (fileExists(filename, FF_UserSettingsPath))
         {
             overwriteRecGame = FALSE;
             strcpy(overwritefilename,filename);
@@ -898,7 +898,7 @@ void gpSaveGame(char *name, featom *atom)
         strcpy(filename,SavedGamesPath);
         strcat(filename,gpGames[gpCurrentSelected].title);
 
-        if (fileExists(filename,0))
+        if (fileExists(filename, FF_UserSettingsPath))
         {
             overwriteRecGame = FALSE;
             strcpy(overwritefilename,filename);
@@ -967,7 +967,7 @@ void gpSaveTheRecordedGame(char *name, featom *atom)
         strcpy(filename,SavedGamesPath);
         strcat(filename,gpTextEntryName);
 
-        if (fileExists(filename,0))
+        if (fileExists(filename, FF_UserSettingsPath))
         {
             overwriteRecGame = TRUE;
             strcpy(overwritefilename,filename);
@@ -991,7 +991,7 @@ void gpSaveTheRecordedGame(char *name, featom *atom)
         strcpy(filename,SavedGamesPath);
         strcat(filename,gpGames[gpCurrentSelected].title);
 
-        if (fileExists(filename,0))
+        if (fileExists(filename, FF_UserSettingsPath))
         {
             overwriteRecGame = TRUE;
             strcpy(overwritefilename,filename);
