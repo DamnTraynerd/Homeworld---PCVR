@@ -847,6 +847,10 @@ void versionNumDraw(featom *atom, regionhandle region)
        build is actually running; the engine version it sits on follows. */
     strcat(versionstr, "Unbound ");
     strcat(versionstr, HW_UNBOUND_VERSION);
+#ifdef HW_PCVR_VERSION
+    strcat(versionstr, " PCVR ");
+    strcat(versionstr, HW_PCVR_VERSION);
+#endif
     strcat(versionstr, " / ");
 #endif
     strcat(versionstr, networkVersion);

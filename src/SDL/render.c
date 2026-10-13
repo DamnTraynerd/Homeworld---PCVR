@@ -1004,6 +1004,9 @@ bool32 setupPixelFormat()
 
     // query actual resolution we render into (e.g. in fullscreen desktop mode it may be different from requested)
     SDL_GL_GetDrawableSize(sdlwindow, &MAIN_WindowWidthActual, &MAIN_WindowHeightActual);
+#ifdef HW_PCVR_VERSION
+    printf("Homeworld: Unbound %s, PC VR build %s\n", HW_UNBOUND_VERSION, HW_PCVR_VERSION);
+#endif
     printf("UI resolution: %dx%d\n", MAIN_WindowWidth, MAIN_WindowHeight);
     printf("Render resolution: %dx%d\n", MAIN_WindowWidthActual, MAIN_WindowHeightActual);
 
@@ -4078,7 +4081,11 @@ DEFINE_TASK(rndRenderTask)
             {
                 /* Left of the engine's own pair, so the reading order is the
                    port's version then the engine it is built on. */
+#ifdef HW_PCVR_VERSION
+                char unbound[48] = "Unbound " HW_UNBOUND_VERSION " PCVR " HW_PCVR_VERSION;
+#else
                 char unbound[32] = "Unbound " HW_UNBOUND_VERSION;
+#endif
 
                 fontPrint(MAIN_WindowWidth - fontWidth(unbound)
                           - fontWidth(networkVersion)

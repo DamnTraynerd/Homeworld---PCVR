@@ -1,0 +1,49 @@
+# Homeworld: Unbound — Windows PC VR build changelog
+
+An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
+The version shows in the window title, at the bottom right of the main menu
+("Unbound 0.14 PCVR 0.7"), and in the log at start-up.
+
+Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.7 — anti-aliasing, version numbers
+- 4x multisample anti-aliasing on the 3D world at full headset resolution.
+  `/vrMSAA <n>` changes it (2, 4, 8; 0 turns it off). Falls back to no
+  anti-aliasing if the graphics card refuses it.
+- Version numbers in the window title, the main-menu version line and the log.
+- This changelog.
+
+## 0.6 — full headset resolution
+- Each eye renders at the resolution SteamVR asks for, instead of being capped
+  at the monitor's resolution. SteamVR's resolution setting now controls it.
+- Falls back to the old window-sized method if the graphics driver refuses the
+  per-eye buffers. The log says which method is in use.
+
+## 0.5 — visual polish
+- Texture filtering raised to the graphics card's maximum (16x anisotropic,
+  from 8x): sharper hull textures at glancing angles.
+- Smooth-edged text on panels and wrist cards, instead of blocky pixels.
+- Stars sized for the headset's pixel density so they don't shimmer.
+
+## 0.4 — distant objects
+- Asteroids, dust and gas clouds, nebulae, missiles and effects now stay
+  visible out to the same view distance as ships, and fade out instead of
+  blinking out at the original game's range.
+
+## 0.3 — view distance
+- Ships drawn 6x the original game's distance by default (the Quest build uses 3x).
+- "Range" wedge on the command wheel's View page cycles 3x / 6x / 10x.
+- `/viewDistance <n>` launch option (1–10).
+
+## 0.2 — quality-of-life fixes
+- Saving over an existing save asks before overwriting (it didn't on desktop).
+- Running out of the game's memory pool is logged instead of crashing silently.
+- Fixed a sound race on restart that could cause rare crashes, which was
+  completely unguarded on Windows.
+- Player name defaults to the Windows account name.
+
+## 0.1 — first Windows PC VR build
+- Windows desktop build fixed (it no longer compiled).
+- VR layer ported from Quest/Android (OpenGL ES, EGL) to Windows (desktop
+  OpenGL, WGL) through OpenXR, for SteamVR.
+- Valve Index controller bindings added alongside Quest Touch.

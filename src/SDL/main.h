@@ -38,14 +38,24 @@ void mainCrashHandlerKeep(void);
 /* Window/application title. The VR build ships as "Homeworld: Unbound"; the
    Quest library label is set separately in the vr flavour's strings.xml.
    Note this is NOT the multiplayer protocol string - see networkVersion. */
-#ifdef HW_ENABLE_VR
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+/* The unofficial Windows PC VR build's own version, on top of the Unbound
+   release it is built from. Bump it with every build handed out, and add
+   the entry to CHANGELOG-PCVR.md. Shown in the window title, the in-game
+   version line and the log. */
+#define HW_PCVR_VERSION             "0.7"
+#define HW_WINDOW_TITLE             "Homeworld: Unbound PCVR " HW_PCVR_VERSION
+#elif defined(HW_ENABLE_VR)
 #define HW_WINDOW_TITLE             "Homeworld: Unbound"
+#else
+#define HW_WINDOW_TITLE             "HomeworldSDL"
+#endif
+
+#ifdef HW_ENABLE_VR
 /* The VR port's own version, shown next to the engine's. Bump this with the
    release tag (unbound-0.N); minorBuildVersion below tracks the engine this
    is built on and moves with upstream instead. */
 #define HW_UNBOUND_VERSION          "0.14"
-#else
-#define HW_WINDOW_TITLE             "HomeworldSDL"
 #endif
 
 #ifdef HW_BUILD_FOR_DEBUGGING
