@@ -196,6 +196,24 @@ typedef void (*rawGlBlitFramebuffer_t)(int srcX0, int srcY0, int srcX1, int srcY
 typedef void (*rawGlDeleteFramebuffers_t)(int n, unsigned int const* ids);
 typedef void (*rawGlDisable_t)(unsigned int cap);
 typedef unsigned char const* (*rawGlGetString_t)(unsigned int name);
+#ifndef HW_VR_GL4ES
+/* PC VR renders each eye straight into its swapchain image, which needs a
+   depth renderbuffer per eye (GL 3.0 / ARB_framebuffer_object). */
+typedef void (*rawGlGenRenderbuffers_t)(int n, unsigned int* ids);
+typedef void (*rawGlBindRenderbuffer_t)(unsigned int target, unsigned int renderbuffer);
+typedef void (*rawGlRenderbufferStorage_t)(unsigned int target, unsigned int internalformat,
+                                           int width, int height);
+typedef void (*rawGlFramebufferRenderbuffer_t)(unsigned int target, unsigned int attachment,
+                                               unsigned int renderbuffertarget,
+                                               unsigned int renderbuffer);
+typedef void (*rawGlDeleteRenderbuffers_t)(int n, unsigned int const* ids);
+typedef unsigned int (*rawGlCheckFramebufferStatus_t)(unsigned int target);
+#define VR_GL_FRAMEBUFFER          0x8D40
+#define VR_GL_RENDERBUFFER         0x8D41
+#define VR_GL_DEPTH_COMPONENT24    0x81A6
+#define VR_GL_DEPTH_ATTACHMENT     0x8D00
+#define VR_GL_FRAMEBUFFER_COMPLETE 0x8CD5
+#endif
 
 /* Manager presentation is tracked separately from the game's own manager
    state. Modal input suppression is gated on VISIBLE - reached only once the
@@ -333,6 +351,20 @@ typedef struct {
     rawGlDeleteFramebuffers_t   rawDeleteFramebuffers;
     rawGlDisable_t              rawDisable;
     rawGlGetString_t            rawGetString;
+#ifndef HW_VR_GL4ES
+    rawGlGenRenderbuffers_t        rawGenRenderbuffers;
+    rawGlBindRenderbuffer_t        rawBindRenderbuffer;
+    rawGlRenderbufferStorage_t     rawRenderbufferStorage;
+    rawGlFramebufferRenderbuffer_t rawFramebufferRenderbuffer;
+    rawGlDeleteRenderbuffers_t     rawDeleteRenderbuffers;
+    rawGlCheckFramebufferStatus_t  rawCheckFramebufferStatus;
+    /* Per-eye render targets at the runtime's recommended size. When
+       eyeDirect is FALSE (no FBO support, or setup failed) the eyes fall
+       back to rendering through the window, capped at its size. */
+    bool32       eyeDirect;
+    unsigned int eyeFbo[VR_EYE_COUNT];
+    unsigned int eyeDepth[VR_EYE_COUNT];
+#endif
     int64_t      colorFormat;       /* swapchain format, all three chains */
     bool32       srgbWrite;         /* sRGB chain + write conversion off */
 } vrstate;
@@ -752,6 +784,13 @@ static bool32 vrLoadRawGles(void)
     }
     vr.rawDisable = (rawGlDisable_t)SDL_GL_GetProcAddress("glDisable");
     vr.rawGetString = (rawGlGetString_t)SDL_GL_GetProcAddress("glGetString");
+    /* optional: without them the eyes render through the window instead */
+    vr.rawGenRenderbuffers = (rawGlGenRenderbuffers_t)SDL_GL_GetProcAddress("glGenRenderbuffers");
+    vr.rawBindRenderbuffer = (rawGlBindRenderbuffer_t)SDL_GL_GetProcAddress("glBindRenderbuffer");
+    vr.rawRenderbufferStorage = (rawGlRenderbufferStorage_t)SDL_GL_GetProcAddress("glRenderbufferStorage");
+    vr.rawFramebufferRenderbuffer = (rawGlFramebufferRenderbuffer_t)SDL_GL_GetProcAddress("glFramebufferRenderbuffer");
+    vr.rawDeleteRenderbuffers = (rawGlDeleteRenderbuffers_t)SDL_GL_GetProcAddress("glDeleteRenderbuffers");
+    vr.rawCheckFramebufferStatus = (rawGlCheckFramebufferStatus_t)SDL_GL_GetProcAddress("glCheckFramebufferStatus");
     return TRUE;
 }
 #endif
@@ -4522,28 +4561,14 @@ void vrDebugRenderObject(sdword objtype, real32 const worldPos[3], sdword lod)
             actual[12], actual[13], actual[14], delta, ndcX, ndcY, ndcZ);
 }
 
-static bool32 vrCreateStereoSwapchains(void)
+/* Create both eye swapchains at width x height. */
+static bool32 vrCreateEyeSwapchainsSized(sdword width, sdword height)
 {
-    XrViewConfigurationView views[VR_EYE_COUNT];
-    uint32_t viewCount = 0, i, j;
     XrSwapchainCreateInfo createInfo;
+    uint32_t i, j;
 
-    for (i = 0; i < VR_EYE_COUNT; i++)
-    {
-        memset(&views[i], 0, sizeof(views[i]));
-        views[i].type = XR_TYPE_VIEW_CONFIGURATION_VIEW;
-    }
-    VR_CHECK("xrEnumerateViewConfigurationViews",
-             xrEnumerateViewConfigurationViews(vr.instance, vr.systemId,
-                                               XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
-                                               VR_EYE_COUNT, &viewCount, views));
-
-    /* The eye views render through the window framebuffer, so they cannot
-       exceed its size */
-    vr.eyeWidth = (sdword)views[0].recommendedImageRectWidth;
-    vr.eyeHeight = (sdword)views[0].recommendedImageRectHeight;
-    if (vr.eyeWidth > vr.width)   vr.eyeWidth = vr.width;
-    if (vr.eyeHeight > vr.height) vr.eyeHeight = vr.height;
+    vr.eyeWidth = width;
+    vr.eyeHeight = height;
 
     memset(&createInfo, 0, sizeof(createInfo));
     createInfo.type = XR_TYPE_SWAPCHAIN_CREATE_INFO;
@@ -4568,7 +4593,138 @@ static bool32 vrCreateStereoSwapchains(void)
                                             &vr.eyeImageCount[i],
                                             (XrSwapchainImageBaseHeader*)vr.eyeImages[i]));
     }
-    SDL_Log("VR: stereo eye buffers %dx%d", (int)vr.eyeWidth, (int)vr.eyeHeight);
+    return TRUE;
+}
+
+#ifndef HW_VR_GL4ES
+static void vrDestroyEyeTargets(void)
+{
+    uword i;
+
+    for (i = 0; i < VR_EYE_COUNT; i++)
+    {
+        if (vr.eyeFbo[i] != 0 && vr.rawDeleteFramebuffers != NULL)
+        {
+            vr.rawDeleteFramebuffers(1, &vr.eyeFbo[i]);
+        }
+        if (vr.eyeDepth[i] != 0 && vr.rawDeleteRenderbuffers != NULL)
+        {
+            vr.rawDeleteRenderbuffers(1, &vr.eyeDepth[i]);
+        }
+        vr.eyeFbo[i] = 0;
+        vr.eyeDepth[i] = 0;
+    }
+    vr.eyeDirect = FALSE;
+}
+
+/* One framebuffer and one depth buffer per eye, at the eye swapchains' size.
+   The colour attachment is the swapchain image acquired each frame, so the
+   eye renders straight into what the compositor reads - no window in
+   between, and so no cap at the monitor's resolution. */
+static bool32 vrCreateEyeTargets(void)
+{
+    uword i;
+
+    if (vr.rawGenRenderbuffers == NULL || vr.rawBindRenderbuffer == NULL
+        || vr.rawRenderbufferStorage == NULL || vr.rawFramebufferRenderbuffer == NULL
+        || vr.rawCheckFramebufferStatus == NULL)
+    {
+        SDL_Log("VR: no renderbuffer support; eyes render through the window");
+        return FALSE;
+    }
+    for (i = 0; i < VR_EYE_COUNT; i++)
+    {
+        unsigned int status;
+
+        vr.rawGenFramebuffers(1, &vr.eyeFbo[i]);
+        vr.rawGenRenderbuffers(1, &vr.eyeDepth[i]);
+        vr.rawBindRenderbuffer(VR_GL_RENDERBUFFER, vr.eyeDepth[i]);
+        vr.rawRenderbufferStorage(VR_GL_RENDERBUFFER, VR_GL_DEPTH_COMPONENT24,
+                                  vr.eyeWidth, vr.eyeHeight);
+        vr.rawBindRenderbuffer(VR_GL_RENDERBUFFER, 0);
+
+        vr.rawBindFramebuffer(VR_GL_FRAMEBUFFER, vr.eyeFbo[i]);
+        vr.rawFramebufferRenderbuffer(VR_GL_FRAMEBUFFER, VR_GL_DEPTH_ATTACHMENT,
+                                      VR_GL_RENDERBUFFER, vr.eyeDepth[i]);
+        /* completeness can only be judged with a colour image attached */
+        vr.rawFramebufferTexture2D(VR_GL_FRAMEBUFFER, VR_GL_COLOR_ATTACHMENT0,
+                                   GL_TEXTURE_2D, vr.eyeImages[i][0].image, 0);
+        status = vr.rawCheckFramebufferStatus(VR_GL_FRAMEBUFFER);
+        vr.rawBindFramebuffer(VR_GL_FRAMEBUFFER, 0);
+        if (status != VR_GL_FRAMEBUFFER_COMPLETE)
+        {
+            SDL_Log("VR: eye %u framebuffer incomplete (0x%x); eyes render through the window",
+                    (unsigned)i, status);
+            vrDestroyEyeTargets();
+            return FALSE;
+        }
+    }
+    vr.eyeDirect = TRUE;
+    return TRUE;
+}
+#endif
+
+static bool32 vrCreateStereoSwapchains(void)
+{
+    XrViewConfigurationView views[VR_EYE_COUNT];
+    uint32_t viewCount = 0, i;
+    sdword wantWidth, wantHeight;
+
+    for (i = 0; i < VR_EYE_COUNT; i++)
+    {
+        memset(&views[i], 0, sizeof(views[i]));
+        views[i].type = XR_TYPE_VIEW_CONFIGURATION_VIEW;
+    }
+    VR_CHECK("xrEnumerateViewConfigurationViews",
+             xrEnumerateViewConfigurationViews(vr.instance, vr.systemId,
+                                               XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
+                                               VR_EYE_COUNT, &viewCount, views));
+    wantWidth = (sdword)views[0].recommendedImageRectWidth;
+    wantHeight = (sdword)views[0].recommendedImageRectHeight;
+
+#ifndef HW_VR_GL4ES
+    /* PC VR: render each eye at the runtime's recommended size (which
+       follows SteamVR's resolution setting), bounded by what the runtime
+       allows and by a sanity cap. */
+    {
+        sdword maxWidth = (sdword)views[0].maxImageRectWidth;
+        sdword maxHeight = (sdword)views[0].maxImageRectHeight;
+
+        if (maxWidth > 0 && wantWidth > maxWidth)    wantWidth = maxWidth;
+        if (maxHeight > 0 && wantHeight > maxHeight) wantHeight = maxHeight;
+        if (wantWidth > 4096)  wantWidth = 4096;
+        if (wantHeight > 4096) wantHeight = 4096;
+
+        if (vrCreateEyeSwapchainsSized(wantWidth, wantHeight) && vrCreateEyeTargets())
+        {
+            SDL_Log("VR: stereo eye buffers %dx%d, rendered directly (recommended %ux%u)",
+                    (int)vr.eyeWidth, (int)vr.eyeHeight,
+                    views[0].recommendedImageRectWidth, views[0].recommendedImageRectHeight);
+            return TRUE;
+        }
+        /* fall back to the window path below with fresh, window-sized chains */
+        for (i = 0; i < VR_EYE_COUNT; i++)
+        {
+            if (vr.eyeSwapchain[i] != XR_NULL_HANDLE)
+            {
+                xrDestroySwapchain(vr.eyeSwapchain[i]);
+                vr.eyeSwapchain[i] = XR_NULL_HANDLE;
+            }
+        }
+        wantWidth = (sdword)views[0].recommendedImageRectWidth;
+        wantHeight = (sdword)views[0].recommendedImageRectHeight;
+    }
+#endif
+
+    /* Window path: the eye views render through the window framebuffer, so
+       they cannot exceed its size */
+    if (wantWidth > vr.width)   wantWidth = vr.width;
+    if (wantHeight > vr.height) wantHeight = vr.height;
+    if (!vrCreateEyeSwapchainsSized(wantWidth, wantHeight))
+    {
+        return FALSE;
+    }
+    SDL_Log("VR: stereo eye buffers %dx%d via the window", (int)vr.eyeWidth, (int)vr.eyeHeight);
     return TRUE;
 }
 
@@ -4747,6 +4903,14 @@ static bool32 vrRenderEyes(XrTime displayTime)
                     vrDebugRotationDeterminant(vr.eyeViewMatrix));
         }
 
+#ifndef HW_VR_GL4ES
+        if (vr.eyeDirect)
+        {
+            vr.rawBindFramebuffer(VR_GL_FRAMEBUFFER, vr.eyeFbo[eye]);
+            vr.rawFramebufferTexture2D(VR_GL_FRAMEBUFFER, VR_GL_COLOR_ATTACHMENT0,
+                                       GL_TEXTURE_2D, vr.eyeImages[eye][imageIndex].image, 0);
+        }
+#endif
         glViewport(0, 0, vr.eyeWidth, vr.eyeHeight);
         /* The game's own background colour, not black. The backdrop dome does
            not reach the poles, and on a flat screen the camera's declination
@@ -4764,9 +4928,20 @@ static bool32 vrRenderEyes(XrTime displayTime)
         vrWorldDrawOverlays();                              //rays, rings, move disc
         vr.eyeActive = FALSE;
         vr.debugEye = -1;
-        glFlush();
-
-        vrBlitEye(eye, imageIndex);
+#ifndef HW_VR_GL4ES
+        if (vr.eyeDirect)
+        {
+            /* already in the swapchain image; back to the window for the
+               rest of the frame */
+            vr.rawBindFramebuffer(VR_GL_FRAMEBUFFER, 0);
+            glFlush();
+        }
+        else
+#endif
+        {
+            glFlush();
+            vrBlitEye(eye, imageIndex);
+        }
         xrReleaseSwapchainImage(vr.eyeSwapchain[eye], &releaseInfo);
 
         memset(&vr.projViews[eye], 0, sizeof(vr.projViews[eye]));
@@ -5246,6 +5421,9 @@ void vrShutdown(void)
     {
         xrDestroySwapchain(vr.swapchain);
     }
+#ifndef HW_VR_GL4ES
+    vrDestroyEyeTargets();
+#endif
     for (i = 0; i < VR_EYE_COUNT; i++)
     {
         if (vr.eyeSwapchain[i] != XR_NULL_HANDLE)
