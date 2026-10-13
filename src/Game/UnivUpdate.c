@@ -7146,9 +7146,16 @@ void univUpdateRenderList()
             }
             else
             {
-                if (distsqr < RENDER_MAXVIEWABLE_DISTANCE_SQR)
+                /* Asteroids, clouds, nebulae, missiles and effects. The render
+                   fade (rndFade in render.c) already scales these by
+                   RENDER_VIEW_DISTANCE_SCALE, so the cull must too: unscaled,
+                   they were dropped at the original 1x range while their fade
+                   was set for the scaled one, and blinked out instead of
+                   fading - at exactly the range a longer view distance exists
+                   to show past. */
+                if (distsqr < RENDER_MAXVIEWABLE_DISTANCE_SQR * limitScaleSqr)
                 {
-                    if ((distsqr < RENDER_VIEWABLE_DISTANCE_SQR) || (obj->flags & SOF_BigObject))
+                    if ((distsqr < RENDER_VIEWABLE_DISTANCE_SQR * limitScaleSqr) || (obj->flags & SOF_BigObject))
                     {
                         if ((obj->flags & SOF_Hide) == 0)   // don't add hidden objects
                         {
