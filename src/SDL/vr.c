@@ -208,6 +208,10 @@ typedef void (*rawGlFramebufferRenderbuffer_t)(unsigned int target, unsigned int
                                                unsigned int renderbuffer);
 typedef void (*rawGlDeleteRenderbuffers_t)(int n, unsigned int const* ids);
 typedef unsigned int (*rawGlCheckFramebufferStatus_t)(unsigned int target);
+typedef void (*rawGlRenderbufferStorageMultisample_t)(unsigned int target, int samples,
+                                                      unsigned int internalformat,
+                                                      int width, int height);
+#define VR_GL_MAX_SAMPLES          0x8D57
 #define VR_GL_FRAMEBUFFER          0x8D40
 #define VR_GL_RENDERBUFFER         0x8D41
 #define VR_GL_DEPTH_COMPONENT24    0x81A6
@@ -358,12 +362,20 @@ typedef struct {
     rawGlFramebufferRenderbuffer_t rawFramebufferRenderbuffer;
     rawGlDeleteRenderbuffers_t     rawDeleteRenderbuffers;
     rawGlCheckFramebufferStatus_t  rawCheckFramebufferStatus;
+    rawGlRenderbufferStorageMultisample_t rawRenderbufferStorageMultisample;
     /* Per-eye render targets at the runtime's recommended size. When
        eyeDirect is FALSE (no FBO support, or setup failed) the eyes fall
        back to rendering through the window, capped at its size. */
     bool32       eyeDirect;
     unsigned int eyeFbo[VR_EYE_COUNT];
     unsigned int eyeDepth[VR_EYE_COUNT];
+    /* Optional multisampling: each eye renders into eyeMsaaFbo and is
+       resolved into the swapchain image through eyeFbo. eyeSamples is 0 when
+       MSAA is off or unavailable. */
+    sdword       eyeSamples;
+    unsigned int eyeMsaaFbo[VR_EYE_COUNT];
+    unsigned int eyeMsaaColor[VR_EYE_COUNT];
+    unsigned int eyeMsaaDepth[VR_EYE_COUNT];
 #endif
     int64_t      colorFormat;       /* swapchain format, all three chains */
     bool32       srgbWrite;         /* sRGB chain + write conversion off */
@@ -791,6 +803,8 @@ static bool32 vrLoadRawGles(void)
     vr.rawFramebufferRenderbuffer = (rawGlFramebufferRenderbuffer_t)SDL_GL_GetProcAddress("glFramebufferRenderbuffer");
     vr.rawDeleteRenderbuffers = (rawGlDeleteRenderbuffers_t)SDL_GL_GetProcAddress("glDeleteRenderbuffers");
     vr.rawCheckFramebufferStatus = (rawGlCheckFramebufferStatus_t)SDL_GL_GetProcAddress("glCheckFramebufferStatus");
+    vr.rawRenderbufferStorageMultisample = (rawGlRenderbufferStorageMultisample_t)
+        SDL_GL_GetProcAddress("glRenderbufferStorageMultisample");
     return TRUE;
 }
 #endif
@@ -4597,6 +4611,101 @@ static bool32 vrCreateEyeSwapchainsSized(sdword width, sdword height)
 }
 
 #ifndef HW_VR_GL4ES
+/* Requested MSAA sample count for the eye renders; set from /vrMSAA before
+   the session starts. 0 or 1 turns it off. */
+sdword vrMsaaRequested = 4;
+
+static void vrDestroyEyeMsaa(void)
+{
+    uword i;
+
+    for (i = 0; i < VR_EYE_COUNT; i++)
+    {
+        if (vr.eyeMsaaFbo[i] != 0 && vr.rawDeleteFramebuffers != NULL)
+        {
+            vr.rawDeleteFramebuffers(1, &vr.eyeMsaaFbo[i]);
+        }
+        if (vr.eyeMsaaColor[i] != 0 && vr.rawDeleteRenderbuffers != NULL)
+        {
+            vr.rawDeleteRenderbuffers(1, &vr.eyeMsaaColor[i]);
+        }
+        if (vr.eyeMsaaDepth[i] != 0 && vr.rawDeleteRenderbuffers != NULL)
+        {
+            vr.rawDeleteRenderbuffers(1, &vr.eyeMsaaDepth[i]);
+        }
+        vr.eyeMsaaFbo[i] = vr.eyeMsaaColor[i] = vr.eyeMsaaDepth[i] = 0;
+    }
+    vr.eyeSamples = 0;
+}
+
+/* Multisampled colour + depth per eye. The colour buffer uses the swapchain's
+   own format so the resolve blit is a straight copy between identical
+   formats (no conversion, with GL_FRAMEBUFFER_SRGB already off). Failure
+   just leaves MSAA off: the eyes still render, only without anti-aliasing. */
+static void vrCreateEyeMsaa(void)
+{
+    int maxSamples = 0;
+    sdword samples = vrMsaaRequested;
+    uword i;
+
+    vr.eyeSamples = 0;
+    if (samples <= 1)
+    {
+        SDL_Log("VR: eye anti-aliasing off");
+        return;
+    }
+    if (vr.rawRenderbufferStorageMultisample == NULL)
+    {
+        SDL_Log("VR: no multisample renderbuffers; eye anti-aliasing off");
+        return;
+    }
+    vr.rawGetIntegerv(VR_GL_MAX_SAMPLES, &maxSamples);
+    if (maxSamples < 2)
+    {
+        SDL_Log("VR: GPU reports no multisampling; eye anti-aliasing off");
+        return;
+    }
+    if (samples > maxSamples)
+    {
+        samples = maxSamples;
+    }
+    for (i = 0; i < VR_EYE_COUNT; i++)
+    {
+        unsigned int status;
+
+        vr.rawGenFramebuffers(1, &vr.eyeMsaaFbo[i]);
+        vr.rawGenRenderbuffers(1, &vr.eyeMsaaColor[i]);
+        vr.rawGenRenderbuffers(1, &vr.eyeMsaaDepth[i]);
+
+        vr.rawBindRenderbuffer(VR_GL_RENDERBUFFER, vr.eyeMsaaColor[i]);
+        vr.rawRenderbufferStorageMultisample(VR_GL_RENDERBUFFER, samples,
+                                             (unsigned int)vr.colorFormat,
+                                             vr.eyeWidth, vr.eyeHeight);
+        vr.rawBindRenderbuffer(VR_GL_RENDERBUFFER, vr.eyeMsaaDepth[i]);
+        vr.rawRenderbufferStorageMultisample(VR_GL_RENDERBUFFER, samples,
+                                             VR_GL_DEPTH_COMPONENT24,
+                                             vr.eyeWidth, vr.eyeHeight);
+        vr.rawBindRenderbuffer(VR_GL_RENDERBUFFER, 0);
+
+        vr.rawBindFramebuffer(VR_GL_FRAMEBUFFER, vr.eyeMsaaFbo[i]);
+        vr.rawFramebufferRenderbuffer(VR_GL_FRAMEBUFFER, VR_GL_COLOR_ATTACHMENT0,
+                                      VR_GL_RENDERBUFFER, vr.eyeMsaaColor[i]);
+        vr.rawFramebufferRenderbuffer(VR_GL_FRAMEBUFFER, VR_GL_DEPTH_ATTACHMENT,
+                                      VR_GL_RENDERBUFFER, vr.eyeMsaaDepth[i]);
+        status = vr.rawCheckFramebufferStatus(VR_GL_FRAMEBUFFER);
+        vr.rawBindFramebuffer(VR_GL_FRAMEBUFFER, 0);
+        if (status != VR_GL_FRAMEBUFFER_COMPLETE)
+        {
+            SDL_Log("VR: %dx MSAA eye framebuffer incomplete (0x%x); anti-aliasing off",
+                    (int)samples, status);
+            vrDestroyEyeMsaa();
+            return;
+        }
+    }
+    vr.eyeSamples = samples;
+    SDL_Log("VR: eye anti-aliasing %dx MSAA", (int)samples);
+}
+
 static void vrDestroyEyeTargets(void)
 {
     uword i;
@@ -4614,6 +4723,7 @@ static void vrDestroyEyeTargets(void)
         vr.eyeFbo[i] = 0;
         vr.eyeDepth[i] = 0;
     }
+    vrDestroyEyeMsaa();
     vr.eyeDirect = FALSE;
 }
 
@@ -4660,6 +4770,7 @@ static bool32 vrCreateEyeTargets(void)
         }
     }
     vr.eyeDirect = TRUE;
+    vrCreateEyeMsaa();
     return TRUE;
 }
 #endif
@@ -4906,9 +5017,17 @@ static bool32 vrRenderEyes(XrTime displayTime)
 #ifndef HW_VR_GL4ES
         if (vr.eyeDirect)
         {
+            /* the resolve target is always this frame's swapchain image */
             vr.rawBindFramebuffer(VR_GL_FRAMEBUFFER, vr.eyeFbo[eye]);
             vr.rawFramebufferTexture2D(VR_GL_FRAMEBUFFER, VR_GL_COLOR_ATTACHMENT0,
                                        GL_TEXTURE_2D, vr.eyeImages[eye][imageIndex].image, 0);
+            if (vr.eyeSamples > 1)
+            {
+                vr.rawBindFramebuffer(VR_GL_FRAMEBUFFER, vr.eyeMsaaFbo[eye]);
+                /* on by default in GL; set anyway so nothing upstream can
+                   quietly turn the anti-aliasing off */
+                glEnable(0x809D /* GL_MULTISAMPLE */);
+            }
         }
 #endif
         glViewport(0, 0, vr.eyeWidth, vr.eyeHeight);
@@ -4931,6 +5050,15 @@ static bool32 vrRenderEyes(XrTime displayTime)
 #ifndef HW_VR_GL4ES
         if (vr.eyeDirect)
         {
+            if (vr.eyeSamples > 1)
+            {
+                /* resolve the multisampled render into the swapchain image */
+                vr.rawBindFramebuffer(VR_GL_READ_FRAMEBUFFER, vr.eyeMsaaFbo[eye]);
+                vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, vr.eyeFbo[eye]);
+                vr.rawBlitFramebuffer(0, 0, vr.eyeWidth, vr.eyeHeight,
+                                      0, 0, vr.eyeWidth, vr.eyeHeight,
+                                      VR_GL_COLOR_BUFFER_BIT, VR_GL_NEAREST);
+            }
             /* already in the swapchain image; back to the window for the
                rest of the frame */
             vr.rawBindFramebuffer(VR_GL_FRAMEBUFFER, 0);

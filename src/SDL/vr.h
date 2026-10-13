@@ -49,6 +49,12 @@ bool32 vrEyePassActive(void);
 /* Pixels per degree at the centre of the current eye pass, or 0 outside one. */
 real32 vrEyePixelsPerDegree(void);
 
+#ifndef HW_VR_GL4ES
+/* PC VR: MSAA sample count for the eye renders (default 4, 0 = off). Read
+   when the eye buffers are created, so set it before the session starts. */
+extern sdword vrMsaaRequested;
+#endif
+
 /* Keep the head out of the next rgluLookAt, for code that needs the game
    camera on its own. Restore with the value Suspend returned. */
 bool32 vrEyeViewSuspend(void);
