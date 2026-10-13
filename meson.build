@@ -183,9 +183,16 @@ endif
 
 if get_option('network')
 	# The transport is plain BSD sockets rather than SDL2_net, so there is no
-	# dependency to add here on any of the platforms this builds for. Windows
-	# would need ws2_32; add it when a Windows build is actually attempted.
+	# dependency to add here on the Unix-like platforms. Windows needs Winsock.
 	c_base_args += ['-DHW_ENABLE_NETWORK']
+endif
+
+if host_machine.system() == 'windows'
+	# lan.c is compiled even with networking off, so link Winsock regardless
+	base_deps += [
+		meson.get_compiler('c').find_library('ws2_32'),
+		meson.get_compiler('c').find_library('iphlpapi'),
+	]
 endif
 
 if get_option('debug') and get_option('debug_asserts')

@@ -14,6 +14,15 @@ gen_lexer = generator(prog_flex,
 gen_output_parser = gen_parser.process('parser.y')
 gen_output_lexer = gen_lexer.process('lexer.l')
 
+# kas2c runs on the build machine; in a cross build to Windows it must not see
+# the host's Windows defines (it would reach for _stricmp and friends).
+kas2c_c_args = []
+foreach a : c_base_args
+	if a not in ['-D_WIN32', '-DWIN32', '-DWINDOWS']
+		kas2c_c_args += a
+	endif
+endforeach
+
 exe_tools_kas2c = executable('kas2c',
                              src_tools_kas2c,
 		                     gen_output_parser,
@@ -21,4 +30,4 @@ exe_tools_kas2c = executable('kas2c',
 							 native: true,
 		                     implicit_include_directories: true,
 		                     dependencies: dep_sdl_native,
-		                     c_args: c_base_args)
+		                     c_args: kas2c_c_args)

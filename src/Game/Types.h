@@ -15,6 +15,17 @@
 #include <SDL2/SDL_stdinc.h>
 #include <SDL2/SDL_endian.h>
 
+/* SDL's Windows config does not pull the C library headers in through
+   SDL_stdinc.h the way the Linux and Android configs do, and the engine
+   relies on that throughout. Include them explicitly for Windows builds. */
+#ifdef _WIN32
+    #include <stdio.h>
+    #include <stdlib.h>
+    #include <string.h>
+    #include <ctype.h>
+    #include <math.h>
+#endif
+
 #ifdef _MSC_VER
     #ifndef WIN32_LEAN_AND_MEAN
         #define WIN32_LEAN_AND_MEAN
