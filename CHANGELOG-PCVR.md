@@ -2,9 +2,39 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.9.2"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.10"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.10 — getting around and moving, Homeworld-style
+From the second headset test. Design agreed in the navigation spec.
+- **One view, like Homeworld's camera.** The table and bridge views are gone.
+  The view looks at a focus point (a small marker in front of you at chest
+  height), and zooming changes the battle's scale around it.
+- **Glide** across the map with the left stick, in the direction you face.
+- **Smooth turning** (right stick left/right) replaces the 30-degree steps.
+- **Zoom** (right stick up/down). Keep zooming out and you pull back into
+  the sensor view; keep zooming in on the sensor map and you dive back in.
+- **Normal <-> sensor view on the right Y button** (Steam Frame), with a
+  smooth pull-back / dive-in instead of a cut.
+- **Jump**: point at a ship, an asteroid or a spot on the map and click the
+  right stick; the view flies there. From the sensor view it also takes you
+  back down to the normal view there.
+- As in Homeworld, the view stays within about 15 km of your own ships;
+  gliding stops at that edge instead of snapping back to the fleet.
+- **Moving ships**: hold A and a ghost of your ships follows the laser
+  across the movement plane, with a line from the ships to it. The right
+  stick raises or lowers the destination (a drop-line shows the height).
+  Let go to send them. Let go while pointing at an object and they go to
+  it, dock, harvest or attack it instead.
+- **Sticky aim**: the laser snaps onto ships up to about 2.5 degrees off, so
+  small and distant ships are easier to pick.
+- **Left grip** adds to the selection (on every controller).
+- **Grabbing the battle is removed.** The "View mode" wedge is gone from the
+  command wheel.
+- **Fixed: the ship list was cut off** at the top (the game left a clipping
+  area switched on; the list and the HUD now ignore it).
+- The left-wrist controls card describes the new controls.
 
 ## 0.9.2 — table / bridge on a button
 - Steam Frame: the right controller's **Y** button switches between the

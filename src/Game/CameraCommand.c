@@ -303,6 +303,28 @@ DVect LookToObj, LookToCam, nLookToObj, nLookToCam;
    closezoom = curentry->remembercam.closestZoom;
     curentry->remembercam.oldlookatpoint = curentry->remembercam.lookatpoint;
 
+#ifdef HW_ENABLE_VR
+    /* PC VR: while the player is gliding the camera or has jumped it to a
+       point in open space, the focus point is theirs rather than the focus
+       ships' - see vrWorldFreeLookat. */
+    {
+        extern bool32 vrWorldFreeLookat(void* stackEntry, real32 out[3]);
+        real32 free[3];
+
+        if (vrWorldFreeLookat(curentry, free))
+        {
+            curentry->remembercam.lookatpoint.x = free[0];
+            curentry->remembercam.lookatpoint.y = free[1];
+            curentry->remembercam.lookatpoint.z = free[2];
+            if (targetDistance)
+            {
+                *targetDistance = closezoom;
+            }
+            return FOCUS_NO_SHIPS;
+        }
+    }
+#endif
+
     if (numShipsFocusOn == 0)
     {
       if(targetDistance)

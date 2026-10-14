@@ -39,6 +39,7 @@
 #include "LaunchMgr.h"
 #include "Light.h"
 #include "main.h"
+#include "pcvrversion.h"
 #include "mainrgn.h"
 #include "Memory.h"
 #include "Mesh.h"

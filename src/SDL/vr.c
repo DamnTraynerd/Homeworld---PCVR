@@ -127,7 +127,7 @@
 #define VR_WHEEL_REPEAT_NS   110000000LL  /* interval once it is repeating */
 
 #define VR_CARD_CONTROLS_WIN_W   330    /* layout size, logical UI pixels */
-#define VR_CARD_CONTROLS_WIN_H   456    /* 36 rows at 12px, with margins */
+#define VR_CARD_CONTROLS_WIN_H   330    /* 25 rows at 12px, with margins */
 #define VR_CARD_CONTROLS_WIDTH   0.24f  /* physical width, metres */
 #define VR_CARD_STATUS_WIN_W     340    /* wider: objectives are sentences */
 #define VR_CARD_STATUS_WIN_H     320
@@ -159,7 +159,12 @@
 
 #define VR_DOUBLE_TRIGGER_NS 350000000LL
 #define VR_MOVE_DEPTH_DEADZONE 0.20f
-#define VR_MOVE_DEPTH_RATE     1.20f   /* ~3.3x cursor depth per second at full stick */
+#define VR_MOVE_DEPTH_RATE     0.35f   /* destination height: share of the camera
+                                          distance per second at full stick */
+#define VR_TURN_RATE           1.40f   /* smooth turn, radians/s at full stick */
+#define VR_ZOOM_RATE           1.60f   /* zoom, e-folds/s at full stick */
+#define VR_ZOOM_FLOW_SECONDS   0.35f   /* held at the zoom limit this long to
+                                          flow into / out of the sensor view */
 #define VR_MOVE_DEPTH_ACCEL    2.40f   /* rate multiplier gained per second held */
 #define VR_MOVE_DEPTH_ACCEL_MAX 6.0f   /* ceiling on that multiplier */
 
@@ -177,15 +182,19 @@
    chest height and several times larger, to stand among the ships. */
 #define VR_VIEW_TABLE   0
 #define VR_VIEW_BRIDGE  1
-#define VR_TABLE_AHEAD  0.55f   /* metres in front of the eyes */
-#define VR_TABLE_BELOW  0.50f   /* metres below the eyes */
-#define VR_TABLE_DIST   0.75f   /* view distance: the battle's size */
+/* PC VR 0.10 "Command view": one view, Homeworld's own - the camera's focus
+   point a little over an arm's length ahead at chest height, zoom changing
+   the battle's scale about it. (The table and bridge presets were dropped:
+   neither felt like Homeworld in the playtest.) */
+#define VR_TABLE_AHEAD  1.00f   /* metres in front of the eyes */
+#define VR_TABLE_BELOW  0.45f   /* metres below the eyes */
+#define VR_TABLE_DIST   1.10f   /* view distance: the battle's size */
 #define VR_BRIDGE_AHEAD 2.5f
 #define VR_BRIDGE_BELOW 0.25f
 #define VR_BRIDGE_DIST  2.5f
 #define VR_VIEW_DIST_MIN 0.08f
 #define VR_VIEW_DIST_MAX 40.0f
-#define VR_TABLE_RIM_RADIUS 0.45f
+#define VR_TABLE_RIM_RADIUS 0.05f   /* the focus marker on the movement plane */
 
 /* Floating in-game HUD: the game's 2D interface (training text and its Next
    button, notices, the taskbar, menus) on a see-through panel in front of
@@ -425,6 +434,10 @@ typedef struct {
     sdword       prevFlickDir;      /* right-stick fleet cycle edge state */
     bool32       prevModifier;      /* left X held: add-to-selection (Shift) */
     bool32       wheelPrevHeld;
+    real32       zoomAtLimit;       /* seconds the zoom has pushed at its limit */
+    bool32       zoomLatched;       /* a flow happened: wait for stick centre */
+    real32       scaleSmooth;       /* displayed scale, eased toward the target */
+    XrTime       scaleSmoothAt;
     bool32       wheelPlaced;
     sdword       listHover;         /* ship-list item under the right ray */
     sdword       listScroll;        /* first visible ship-list row */
@@ -2064,6 +2077,7 @@ static void vrViewPlace(XrTime time, sdword mode, bool32 resetSize)
     }
     vr.viewPlaced = TRUE;
     vr.viewLogPending = TRUE;
+    vr.scaleSmoothAt = 0;
     vr.grabHands = 0;
     SDL_Log("VR: %s view placed at (%.2f %.2f %.2f), head (%.2f %.2f %.2f), "
             "yaw %.1f deg, size %.2f", vrViewModeName(mode),
@@ -2075,7 +2089,7 @@ static void vrViewPlace(XrTime time, sdword mode, bool32 resetSize)
 /* This frame's anchor pose and scale for the game world. Falls back to the
    old head anchor before a view has been placed or without a usable game
    camera, and says so by returning FALSE. */
-static bool32 vrViewAnchor(XrPosef* out, real32* scaleOut)
+static bool32 vrViewAnchor(XrPosef* out, real32* scaleOut, XrTime time)
 {
     Camera const* cam = mrCamera;
     real32 fx, fy, fz, d, horizontal, decl;
@@ -2098,15 +2112,36 @@ static bool32 vrViewAnchor(XrPosef* out, real32* scaleOut)
             pitchQ.z = 0.0f;
             pitchQ.w = cosf(-decl * 0.5f);
             vrQuatMul(yawQ, pitchQ, &q);
+            /* Ease the displayed scale toward the camera's, in log space,
+               so every change of scale - zooming, a focus change, and above
+               all going into and out of the sensor view - is a smooth pull
+               back or dive in rather than a cut. The focus stays pinned. */
+            {
+                real32 target = d / vr.viewDist;
+
+                if (!(vr.scaleSmooth > 0.0f) || vr.scaleSmoothAt == 0
+                    || time <= vr.scaleSmoothAt)
+                {
+                    vr.scaleSmooth = target;
+                }
+                else
+                {
+                    real32 dt = (real32)((double)(time - vr.scaleSmoothAt) / 1e9);
+                    real32 k = 1.0f - expf(-(dt > 0.1f ? 0.1f : dt) / 0.22f);
+
+                    vr.scaleSmooth *= powf(target / vr.scaleSmooth, k);
+                }
+                vr.scaleSmoothAt = time;
+            }
             back.x = 0.0f;
             back.y = 0.0f;
-            back.z = vr.viewDist;
+            back.z = d / vr.scaleSmooth;
             vrQuatRotate(q, back, &offset);
             out->orientation = q;
             out->position.x = vr.viewPos.x + offset.x;
             out->position.y = vr.viewPos.y + offset.y;
             out->position.z = vr.viewPos.z + offset.z;
-            *scaleOut = d / vr.viewDist;
+            *scaleOut = vr.scaleSmooth;
             if (vr.frameCount % 600 == 1 || vr.viewLogPending)
             {
                 vr.viewLogPending = FALSE;
@@ -2955,37 +2990,25 @@ static void vrCardDrawControls(vrcard const* card)
         {"Trigger twice",        "all of that type"},
         {"Trigger, sweep space", "select a group"},
         {"Trigger on HUD/wheel", "click it"},
-        {"Trigger on ship list", "edit selection"},
-        {"Trigger on enemy",     "attack (smart order)"},
-        {"Hold A, aim, let go",  "order: move/attack/dock"},
-        {"  stick up/down",      "nearer / further"},
-        {"  trigger + sweep",    "fly a drawn path"},
+        {"Trigger on enemy",     "attack it"},
+        {"Hold A, aim, let go",  "move there"},
+        {"  stick up/down",      "higher / lower"},
+        {"  let go on an object","go to / attack it"},
         {"B",                    "cancel / back"},
-        {"Stick up/down",        "zoom"},
-        {"Stick flick sideways", "next ship"},
-        {"Click stick",          "sensor view"},
-        {vr.pauseOnDpad ? "Y" : "", vr.pauseOnDpad ? "table / bridge view" : NULL},
+        {"Stick left/right",     "turn"},
+        {"Stick up/down",        "zoom (out: sensors)"},
+        {"Click stick",          "jump to where you point"},
+        {vr.pauseOnDpad ? "Y" : "", vr.pauseOnDpad ? "sensor view" : NULL},
         {"",                     NULL},
         {"LEFT HAND  commands",  NULL},
         {"Tap trigger",          "command wheel"},
-        {"  point + trigger",    "pick a wedge"},
-        {vr.pauseOnDpad ? "Hold d-pad left" : "Hold X", "add to selection"},
-        {vr.pauseOnDpad ? "D-pad right / View" : "Y", "game menu"},
-        {vr.pauseOnDpad ? "D-pad up" : "Click stick", "pause / resume"},
+        {"Stick",                "glide across the map"},
+        {"Click stick", vr.pauseOnDpad ? "focus on selection" : "pause (hold: focus)"},
+        {"Hold grip",            "add to selection"},
+        {vr.pauseOnDpad ? "D-pad up" : "", vr.pauseOnDpad ? "pause / resume" : NULL},
         {vr.pauseOnDpad ? "D-pad down" : "", vr.pauseOnDpad ? "undo" : NULL},
-        {"Stick sideways",       "turn 30 degrees"},
-        {"Stick up/down",        "raise / lower table"},
-        {vr.pauseOnDpad ? "Click stick" : "Hold stick click", "focus + bring it back"},
+        {vr.pauseOnDpad ? "D-pad right / View" : "Y", "game menu"},
         {"Select ships",         "list appears in hand"},
-        {"",                     NULL},
-        {"BOTH HANDS",           NULL},
-        {"Grip",                 "grab and move it"},
-        {"Both grips",           "turn and resize"},
-        {"",                     NULL},
-        {"COMMAND WHEEL",        NULL},
-        {"View mode",            "table / bridge"},
-        {"View page",            "size, HUD, range"},
-        {"Undo, Build, Research","on the wheel"},
     };
     sdword const count = (sdword)(sizeof(rows) / sizeof(rows[0]));
     color const heading = colRGB(120, 230, 255);
@@ -3070,7 +3093,7 @@ static vrwheelpage const vrWheelPage[VR_WHEEL_PAGE_COUNT] = {
 #ifdef HW_VR_GL4ES
     { "COMMAND", 9, {
 #else
-    { "COMMAND", 11, {
+    { "COMMAND", 10, {
 #endif
         { "Formation",  VRW_CMD_NONE,        0, VR_WHEEL_PAGE_FORMATIONS },
         { "Groups",     VRW_CMD_NONE,        0, VR_WHEEL_PAGE_GROUPS },
@@ -3087,8 +3110,6 @@ static vrwheelpage const vrWheelPage[VR_WHEEL_PAGE_COUNT] = {
            menu needs a home that is always reachable */
         { "Menu",       VRW_CMD_MENU,        0, -1 },
 #ifndef HW_VR_GL4ES
-        /* label is rewritten with the view it switches to */
-        { "View mode",  VRW_CMD_VIEW_MODE,   0, -1 },
         /* label is rewritten: Pause / Resume */
         { "Pause",      VRW_CMD_PAUSE,       0, -1 },
 #endif
@@ -3987,11 +4008,18 @@ static void vrCardRender(sdword index, uint32_t imageIndex)
     rectangle rect;
     sdword srcX1, srcY0;
 
+    GLboolean const hadScissor = glIsEnabled(GL_SCISSOR_TEST);
+
     rect.x0 = 0;
     rect.y0 = 0;
     rect.x1 = card->winWidth;
     rect.y1 = card->winHeight;
 
+    /* The game can leave a scissor rectangle on from its own interface (seen
+       in 0.9: with ships selected, only the bottom of the ship list reached
+       the headset). A scissor clips glBlitFramebuffer's destination too, so
+       it cut every card down to whatever band of the window it covered. */
+    glDisable(GL_SCISSOR_TEST);
     primModeSet2();
     primRectSolid2(&rect, backdrop);
     primRectOutline2(&rect, 2, edge);
@@ -4047,6 +4075,10 @@ static void vrCardRender(sdword index, uint32_t imageIndex)
                           0, 0, card->texWidth, card->texHeight,
                           VR_GL_COLOR_BUFFER_BIT, VR_GL_NEAREST);
     vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, 0);
+    if (hadScissor)
+    {
+        glEnable(GL_SCISSOR_TEST);
+    }
 }
 
 /* Cards ride the wrists alongside the panel, so they follow the same
@@ -4856,12 +4888,16 @@ static void vrUpdateInput(XrTime time)
     {
         bool32 viewMode = vrActionPressedHand(vr.viewModeAction, VR_HAND_RIGHT);
 
+        /* PC VR 0.10: right Y moves between the normal and sensor views */
         if (viewMode && !vr.prevViewMode && vr.worldInteractive && gameIsRunning
-            && !vrWorldManagerActive())
+            && !vrWorldSensorsBriefing())
         {
-            vrViewPlace(time, vr.viewMode == VR_VIEW_TABLE ? VR_VIEW_BRIDGE
-                                                           : VR_VIEW_TABLE, TRUE);
+            bool32 open = vrWorldCommand(VRW_CMD_SENSORS, 0)
+                        && vrWorldSensorsOverlayActive();
+
+            vr.zoomLatched = TRUE;
             vrHapticPulse(VR_HAND_RIGHT, 0.40f, 40000000);
+            SDL_Log("VR: right Y -> sensor view %s", open ? "on" : "off");
         }
         vr.prevViewMode = viewMode;
     }
@@ -4972,8 +5008,9 @@ static void vrUpdateInput(XrTime time)
            both move, turn and resize it. Their old jobs moved: add-to-
            selection is left X, and stepping through the fleet is a flick of
            the right stick. */
-        vrUpdateGrab(grip, (real32 const (*)[3])pos, tracked,
-                     !managerActive && !keysOpen && !vrWorldSensorsBriefing());
+        /* grabbing the battle was removed in 0.10 (the playtest found it
+           awkward); the grips are modifiers now */
+        vrUpdateGrab(grip, (real32 const (*)[3])pos, tracked, FALSE);
     }
     else
     {
@@ -5033,7 +5070,6 @@ static void vrUpdateInput(XrTime time)
            - well past the zoom's deadzone across, and close to level - so
            zooming never fires it by accident. */
         real32 lx, ly, rx, ry;
-        sdword cycleDir;
 
         vrActionStick(VR_HAND_LEFT, &lx, &ly);
         vrActionStick(VR_HAND_RIGHT, &rx, &ry);
@@ -5100,52 +5136,77 @@ static void vrUpdateInput(XrTime time)
         }
         else if (!managerActive && !vr.wheelOpen)
         {
-            vrUpdateSnapTurn(time, lx, ly, deltaSeconds);
+            /* PC VR 0.10: the left stick glides the view's focus across the
+               flat movement plane, in the direction the player is facing. */
+            if (lx * lx + ly * ly > 0.0225f)
+            {
+                XrPosef head;
+                real32 yawFromView = 0.0f;
+
+                if (vrLocateHead(time, &head))
+                {
+                    yawFromView = vrHeadYaw(head) - vr.viewYaw;
+                }
+                vrWorldGlide(ly, lx, yawFromView, deltaSeconds);
+            }
         }
-        /* while the grip claims the right stick, it steers the fleet and
-           nothing else: a diagonal flick must not also drive the zoom */
+
+        /* Right stick (PC VR 0.10): sideways turns smoothly, up/down zooms.
+           Zooming out past the furthest view flows into the sensor view, and
+           zooming in past its nearest flows back - Homeworld's own rhythm of
+           pulling back to the map and diving into the fight. A transition
+           waits for the stick to come back to centre before another one can
+           happen, so holding the stick never bounces between the two. */
         if (!managerActive && !vrWorldSensorsActive() && !listOwnsRight
-            && (ry > 0.25f || ry < -0.25f)
             && !vrWorldMoveActive())
         {
-            /* The sensor view holds the camera distance every frame, so
-               zooming the main camera here would be undone before it was
-               ever drawn. Its own zoom moves the range the view is holding,
-               and pulls in on the selection rather than on the origin. */
-            if (vrWorldSensorsOverlayActive())
+            if (rx > 0.2f || rx < -0.2f)
             {
-                /* Gentler than the main view's rate. The rays are resolved
-                   from the camera captured during the previous frame's
-                   render, so while the camera is moving they lag it by one
-                   frame - and at sensor distances a frame of the main
-                   view's rate is a long way, which is what makes them
-                   visibly drift and then snap back on release. Halving the
-                   rate halves the drift. It does not remove it; see
-                   documentation/vr-sensors-manager-design.md. */
-                vrWorldSensorsZoom(1.0f - ry * 0.01f);
+                real32 turn = (rx > 0.0f ? rx - 0.2f : rx + 0.2f) / 0.8f;
+
+                vr.viewYaw -= turn * VR_TURN_RATE * deltaSeconds;
+            }
+            if (ry > 0.25f || ry < -0.25f)
+            {
+                real32 amount = (ry > 0.0f ? ry - 0.25f : ry + 0.25f) / 0.75f;
+                real32 ratio = expf(-amount * VR_ZOOM_RATE * deltaSeconds);
+                bool32 atLimit;
+
+                if (vrWorldSensorsOverlayActive())
+                {
+                    atLimit = vrWorldSensorsZoom(ratio) && ry > 0.0f;
+                }
+                else
+                {
+                    real32 residual = vrWorldCameraZoom(ratio);
+
+                    atLimit = ry < 0.0f && residual > 1.0001f;
+                }
+                if (atLimit && !vr.zoomLatched)
+                {
+                    vr.zoomAtLimit += deltaSeconds;
+                    if (vr.zoomAtLimit > VR_ZOOM_FLOW_SECONDS)
+                    {
+                        bool32 open = vrWorldToggleSensors();
+
+                        vr.zoomLatched = TRUE;
+                        vr.zoomAtLimit = 0.0f;
+                        vrHapticPulse(VR_HAND_RIGHT, 0.34f, 30000000);
+                        SDL_Log("VR: zoom flowed %s the sensor view",
+                                open ? "into" : "out of");
+                    }
+                }
+                else
+                {
+                    vr.zoomAtLimit = 0.0f;
+                }
             }
             else
             {
-                vrWorldCameraZoom(1.0f - ry * 0.02f);
+                vr.zoomAtLimit = 0.0f;
+                vr.zoomLatched = FALSE;
             }
         }
-        cycleDir = 0;
-        if (!managerActive && !vrWorldMoveActive() && !listOwnsRight
-            && ry < 0.45f && ry > -0.45f)
-        {
-            cycleDir = (rx > 0.8f) ? 1 : (rx < -0.8f) ? -1 : 0;
-        }
-        else if (vr.prevCycleDir != 0 && (rx > 0.5f || rx < -0.5f))
-        {
-            cycleDir = vr.prevCycleDir;                     /* still held */
-        }
-        if (cycleDir != 0 && vr.prevCycleDir == 0)
-        {
-            vrWorldFocusCycle(cycleDir);
-            vrHapticPulse(VR_HAND_RIGHT, 0.22f, 16000000);
-            SDL_Log("VR: fleet cycle %+d (right stick flick)", (int)cycleDir);
-        }
-        vr.prevCycleDir = cycleDir;
         if (vr.stickRotating)
         {
             vrPushMouseButton(SDL_BUTTON_RIGHT, FALSE);
@@ -5378,7 +5439,7 @@ static void vrUpdateInput(XrTime time)
                 {
                     bool32 changed = FALSE;
 
-                    vr.selectAdditive = context[VR_HAND_LEFT];
+                    vr.selectAdditive = context[VR_HAND_LEFT] || grip[VR_HAND_LEFT];
                     vr.selectGestureHand = hand;
                     /* Homeworld's left button both selects and issues the
                        default order, told apart by what is under it: one of
@@ -5533,7 +5594,19 @@ static void vrUpdateInput(XrTime time)
                     vrworldintent intent = vrWorldContextIntent((sdword)hand);
 
                     vr.contextGestureHand = hand;
-                    if (vrWorldHandHasTarget((sdword)hand))
+                    /* PC VR 0.10: with ships selected, A is always the move
+                       gesture - aim along the movement plane, stick for
+                       height, release to go. Released on an object, it
+                       becomes that object's order instead (see release). */
+                    if (vrWorldMoveBegin((sdword)hand))
+                    {
+                        vr.contextGestureMode = VR_CONTEXT_MOVE;
+                        vr.moveDepthInput = 0.0f;
+                        vr.moveDepthHeld = 0.0f;
+                        vrHapticPulse(hand, 0.24f, 26000000);
+                        SDL_Log("VR: hand %u move preview begin", (unsigned)hand);
+                    }
+                    else if (vrWorldHandHasTarget((sdword)hand))
                     {
                         vr.contextGestureMode = VR_CONTEXT_ORDER;
                         vrHapticPulse(hand,
@@ -5602,7 +5675,16 @@ static void vrUpdateInput(XrTime time)
                    flown still has all its points, and asking for those would
                    re-commit the curve in the air instead of issuing the move
                    the player just aimed. */
-                if (vrWorldPathPending())
+                if (vrWorldMoveSnapped() && !vrWorldPathPending())
+                {
+                    /* released on an object: its own order - go to it,
+                       dock, harvest, salvage or attack, as Homeworld would */
+                    vrWorldMoveCancel();
+                    issued = vrWorldContextOrder((sdword)hand);
+                    SDL_Log("VR: hand %u move released on an object: order issued=%d",
+                            (unsigned)hand, (int)issued);
+                }
+                else if (vrWorldPathPending())
                 {
                     vrWorldMoveCancel();
                     issued = vrWorldPathCommit();
@@ -5858,7 +5940,8 @@ static void vrUpdateInput(XrTime time)
             }
             else if (vrWorldHandHasSelectable((sdword)hand))
             {
-                intent = context[VR_HAND_LEFT] ? VRW_INTENT_ADD_SELECT : VRW_INTENT_SELECT;
+                intent = (context[VR_HAND_LEFT] || grip[VR_HAND_LEFT])
+                       ? VRW_INTENT_ADD_SELECT : VRW_INTENT_SELECT;
             }
             else if (vrWorldHandHasTarget((sdword)hand))
             {
@@ -5872,7 +5955,7 @@ static void vrUpdateInput(XrTime time)
        modifier into a modal manager panel. */
     {
         bool32 gripLeft = !managerActive && vr.worldInteractive
-                        && context[VR_HAND_LEFT];
+                        && (context[VR_HAND_LEFT] || grip[VR_HAND_LEFT]);
 
         if (gripLeft != vr.prevGripLeft)
         {
@@ -5931,20 +6014,30 @@ static void vrUpdateInput(XrTime time)
                 continue;
             }
 
-            /* Right stick click toggles Sensors, so the same control both
-               enters and leaves it. This has to run before the manager
-               suppression below, or the only way out of Sensors would be a
-               different control from the way in. */
+            /* Right stick click (PC VR 0.10): jump - the view flies to
+               whatever the right beam is on, as clicking does in Homeworld;
+               from the sensor view it also comes back down to the normal
+               view there. With the engine's own sensors manager up (mission
+               briefings), it closes that instead, as it always has. */
             if (hand == VR_HAND_RIGHT && vr.worldInteractive
                 && pressed != vr.prevStickClick[hand])
             {
                 vr.prevStickClick[hand] = pressed;
                 if (pressed)
                 {
-                    bool32 open = vrWorldToggleSensors();
+                    if (vrWorldSensorsActive())
+                    {
+                        vrWorldToggleSensors();
+                        vrHapticPulse(hand, 0.34f, 30000000);
+                    }
+                    else
+                    {
+                        bool32 jumped = vrWorldJump(VR_HAND_RIGHT);
 
-                    vrHapticPulse(hand, 0.34f, 30000000);
-                    SDL_Log("VR: sensors toggled -> %s", open ? "open" : "closed");
+                        vr.zoomLatched = TRUE;
+                        vrHapticPulse(hand, jumped ? 0.34f : 0.10f,
+                                      jumped ? 30000000 : 12000000);
+                    }
                 }
                 continue;
             }
@@ -7322,10 +7415,14 @@ static void vrCopyFrame(uint32_t imageIndex)
        the swapchain texture (RGBA8) are not copy-compatible under ES rules.
        No Y-flip: the compositor samples GL swapchain textures with the
        usual GL orientation. */
+    GLboolean const hadScissor = glIsEnabled(GL_SCISSOR_TEST);
+
     if (vr.blitFbo == 0)
     {
         vr.rawGenFramebuffers(1, &vr.blitFbo);
     }
+    /* same reason as vrCardRender: a leftover scissor would crop the HUD */
+    glDisable(GL_SCISSOR_TEST);
     vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, vr.blitFbo);
     vr.rawFramebufferTexture2D(VR_GL_DRAW_FRAMEBUFFER, VR_GL_COLOR_ATTACHMENT0,
                                GL_TEXTURE_2D, vr.images[imageIndex].image, 0);
@@ -7335,6 +7432,10 @@ static void vrCopyFrame(uint32_t imageIndex)
                           VR_GL_COLOR_BUFFER_BIT, VR_GL_NEAREST);
     error = vr.rawGetError();
     vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, 0);
+    if (hadScissor)
+    {
+        glEnable(GL_SCISSOR_TEST);
+    }
 
     if (error != 0 && vr.errorsLogged < 8)
     {
@@ -7417,7 +7518,7 @@ static void vrFrameInner(void)
             {
                 vrViewPlace(frameState.predictedDisplayTime, vr.viewMode, TRUE);
             }
-            vrViewAnchor(&anchor, &scale);
+            vrViewAnchor(&anchor, &scale, frameState.predictedDisplayTime);
             vr.worldScale = scale;
             vr.frameAnchor = anchor;
             anchorPos[0] = anchor.position.x;

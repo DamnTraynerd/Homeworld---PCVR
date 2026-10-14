@@ -76,9 +76,13 @@ extern bool32 gameIsRunning;                                //Globals.c
    this, together, so the two never disagree about how big the ship is. */
 #define VRW_MOTHERSHIP_SCALE 0.5f
 #define VRW_PICK_TIE_ANGLE  0.004f  /* aims this close in angle count as equal */
-#define VRW_PICK_STICKY_ANGLE 0.002f /* angular credit for the previous target */
-#define VRW_PICK_CONE_TAN  0.012f   /* ~0.7 degree controller selection cone */
-#define VRW_PICK_CONE_MAX  180.0f   /* cap distant-target assistance */
+#define VRW_PICK_STICKY_ANGLE 0.006f /* angular credit for the previous target */
+/* PC VR 0.10 "sticky aim": small or distant ships were hard to hit, so the
+   beam picks up anything within about 2.6 degrees. Ranking stays by angle,
+   so the ship you point most directly at still wins over a nearby bigger
+   one; only the reach of the cone grew. */
+#define VRW_PICK_CONE_TAN  0.045f
+#define VRW_PICK_CONE_MAX  1500.0f  /* cap distant-target assistance */
 #define VRW_SWEEP_CONE_TAN 0.070f   /* ~4 degree brush: sweeping paints over
                                        a group rather than threading between
                                        ships one aim-cone at a time */
@@ -196,6 +200,21 @@ static struct {
     bool32  moveActive;
     sdword  moveHand;
     vector  moveDestination;        /* point on the ray at cursorDist */
+    /* PC VR 0.10 move: the destination is where the beam meets the
+       movement plane (through the selection), raised or lowered by
+       moveHeight; on an object it snaps to the object instead */
+    real32  movePlaneZ;
+    real32  moveHeight;
+    bool32  moveSnapped;
+    /* PC VR 0.10 free look: the camera's focus point moved by gliding or
+       jumping rather than by the focus stack. Ends by itself the moment the
+       focus stack changes (the player or the game focuses on something). */
+    bool32  freeLook;
+    vector  freeLookat;
+    vector  freeTarget;
+    void*   freeEntry;
+    void*   freeFirstShip;
+    sdword  freeShipCount;
     real32  cursorDist;             /* depth along the ray, game units */
     bool32  cursorManual;           /* stick has overridden the auto depth */
 
@@ -300,14 +319,36 @@ static bool32 vrwPlayerShipSelectable(SpaceObjRotImpTarg const* obj);
 static void vrwMoveRecompute(sdword hand)
 {
     vrwray const* ray = &vrw.ray[hand];
+    real32 t;
 
     if (!ray->valid)
     {
         return;
     }
-    vrw.moveDestination.x = ray->origin.x + ray->dir.x * vrw.cursorDist;
-    vrw.moveDestination.y = ray->origin.y + ray->dir.y * vrw.cursorDist;
-    vrw.moveDestination.z = ray->origin.z + ray->dir.z * vrw.cursorDist;
+    /* On an object: the order goes to it, so the ghost sits on it. Not while
+       drawing a path - a curve that snapped to passing ships would kink. */
+    vrw.moveSnapped = FALSE;
+    if (!vrw.pathDrawing && ray->hover != NULL && !(ray->hover->flags & SOF_Dead))
+    {
+        vrw.moveDestination = ray->hover->collInfo.collPosition;
+        vrw.moveSnapped = TRUE;
+        return;
+    }
+    /* Where the beam meets the movement plane, as on the desktop's movement
+       disc, then lifted by the height the stick has dialled in. A beam
+       nearly level with the plane, or pointing away from it, keeps the last
+       good point rather than flinging the destination across the map. */
+    if (ray->dir.z > 1e-4f || ray->dir.z < -1e-4f)
+    {
+        t = (vrw.movePlaneZ - ray->origin.z) / ray->dir.z;
+        if (t > 0.0f && t < VRW_RAY_LENGTH)
+        {
+            vrw.cursorDist = t;
+            vrw.moveDestination.x = ray->origin.x + ray->dir.x * t;
+            vrw.moveDestination.y = ray->origin.y + ray->dir.y * t;
+        }
+    }
+    vrw.moveDestination.z = vrw.movePlaneZ + vrw.moveHeight;
 }
 
 void vrWorldCaptureGameCamera(real32 const view[16])
@@ -1664,11 +1705,6 @@ bool32 vrWorldSetRay(sdword hand, real32 const origin[3], real32 const dir[3], b
            camera distance - so close in, a beam pointing at a distant rock
            would drop the order a few hundred units from the hand. Drawing a
            path is exempt: a curve that snapped to passing ships would kink. */
-        if (!vrw.cursorManual && !vrw.pathDrawing
-            && ray->hover != NULL && ray->hoverT > VRW_CURSOR_MIN)
-        {
-            vrw.cursorDist = ray->hoverT;
-        }
         vrwMoveRecompute(hand);
     }
     return ray->hover != NULL && ray->hover != oldHover;
@@ -2220,6 +2256,10 @@ bool32 vrWorldMoveBegin(sdword hand)
     vrw.moveActive = TRUE;
     vrw.moveHand = hand;
     vrw.cursorManual = FALSE;
+    vrw.movePlaneZ = selCentrePoint.z;
+    vrw.moveHeight = 0.0f;
+    vrw.moveSnapped = FALSE;
+    vrw.moveDestination = selCentrePoint;
 
     /* Seed the depth at the fleet's own, measured ALONG the ray rather than
        straight-line to the centroid. Straight-line puts the cursor on a
@@ -2242,7 +2282,7 @@ bool32 vrWorldMoveBegin(sdword hand)
         }
     }
     vrwMoveRecompute(hand);
-    SDL_Log("VR: move cursor seeded at %.0f units (fleet %.0f away)",
+    SDL_Log("VR: move begun on the plane %.0f along the beam (fleet %.0f away)",
             vrw.cursorDist, fsqrt(vecMagnitudeSquared(toSelection)));
     tutGameMessage("Game_Move");
     return TRUE;
@@ -2259,16 +2299,13 @@ void vrWorldMoveUpdate(sdword hand, real32 depthDelta)
     }
     if (depthDelta != 0.0f)
     {
-        vrw.cursorManual = TRUE;                //manual beats snapping now
-        vrw.cursorDist *= 1.0f + depthDelta;
-        if (vrw.cursorDist < VRW_CURSOR_MIN)
-        {
-            vrw.cursorDist = VRW_CURSOR_MIN;
-        }
-        else if (vrw.cursorDist > VRW_RAY_LENGTH)
-        {
-            vrw.cursorDist = VRW_RAY_LENGTH;
-        }
+        /* PC VR 0.10: the stick raises and lowers the destination off the
+           movement plane, Homeworld's height. depthDelta is a fraction of
+           the camera distance, so it feels the same at any zoom. */
+        real32 range = vrwActualCamera()->distance;
+
+        vrw.cursorManual = TRUE;
+        vrw.moveHeight += depthDelta * (range > 100.0f ? range : 100.0f);
         vrwMoveRecompute(hand);
         tutGameMessage("Game_MoveZ");
     }
@@ -2321,6 +2358,18 @@ void vrWorldMoveCancel(void)
 bool32 vrWorldMoveActive(void)
 {
     return vrw.moveActive;
+}
+
+/* The move preview is sitting on an object: release should give the
+   object's own order (go to, dock, harvest, salvage, attack) instead. */
+bool32 vrWorldMoveSnapped(void)
+{
+    return vrw.moveActive && vrw.moveSnapped;
+}
+
+real32 vrWorldMoveHeight(void)
+{
+    return vrw.moveHeight;
 }
 
 real32 vrWorldCursorDist(void)
@@ -3241,11 +3290,13 @@ void vrWorldSensorsOrbit(real32 deltaYaw, real32 deltaPitch)
     cameraRotDeclination(&smCamera, deltaPitch);
 }
 
-void vrWorldSensorsZoom(real32 ratio)
+bool32 vrWorldSensorsZoom(real32 ratio)
 {
+    bool32 atLimit = FALSE;
+
     if (ratio <= 0.0f)
     {
-        return;
+        return FALSE;
     }
     if (vrw.sensorsOverlay)
     {
@@ -3254,6 +3305,7 @@ void vrWorldSensorsZoom(real32 ratio)
         real32 lo = span * VRW_SENSOR_ZOOM_MIN;
         real32 hi = span * VRW_SENSOR_ZOOM_MAX;
 
+        atLimit = (want < lo && ratio < 1.0f) || (want > hi && ratio > 1.0f);
         vrw.sensorDistance = want < lo ? lo : (want > hi ? hi : want);
 
         /* Come in on what the player is working with rather than on the
@@ -3279,15 +3331,16 @@ void vrWorldSensorsZoom(real32 ratio)
             actual->lookatpoint = remember->lookatpoint = vrw.sensorLookat;
             vrwCameraTouched(CAM_USER_MOVED | CAM_USER_ZOOMED);
         }
-        return;
+        return atLimit;
     }
     if (!vrWorldSensorsActive())
     {
-        return;
+        return FALSE;
     }
     /* FALSE: the strategic view is not bound by ship distances the way the
        main camera is, which is the whole point of it */
     cameraZoom(&smCamera, ratio, FALSE);
+    return FALSE;
 }
 
 /* Cycle the camera focus through the player's fleet (step = +1 / -1).
@@ -3323,6 +3376,251 @@ void vrWorldFocusCycle(sdword step)
     one.ShipPtr[0] = ships[cycleIndex];
     ccFocus(&universe.mainCameraCommand, (FocusCommand*)&one);
     tutGameMessage("KB_Focus");
+}
+
+/*-----------------------------------------------------------------------------
+    PC VR 0.10 navigation: glide and jump.
+
+    Homeworld's camera always looks at the focus stack's ships, recomputing
+    the lookat from their bounding box every tick, so there is no way to
+    point it at open space. Free look is that missing piece: while it is on,
+    the camera's NewSetFocusPoint takes the lookat from here instead. The
+    focus stack itself is left alone (an empty focus would make the game
+    pop to the sensors manager), and free look ends by itself the moment
+    that stack changes - the player focusing on something, a mission
+    focusing for them - so it can never fight the game's own camera.
+----------------------------------------------------------------------------*/
+/* Homeworld only lets the camera look within 15000 units of a ship of
+   yours or an ally's (CameraCommand.c's MaxCameraDistanceFromPlayer): past
+   that, a few seconds later it snaps back to the fleet - the fog of war is
+   the sensor view's job. Keep glides and jumps inside that range, so the
+   view stops at the edge rather than jumping home unbidden. */
+#define VRW_FREE_LOOK_RANGE 14000.0f
+
+static void vrwClampToAllies(vector* p)
+{
+    Node* node;
+    Ship* nearest = NULL;
+    real32 best = REALlyBig;
+
+    for (node = universe.ShipList.head; node != NULL; node = node->next)
+    {
+        Ship* ship = (Ship*)listGetStructOfNode(node);
+        vector d;
+        real32 dist;
+
+        if (ship->objtype != OBJ_ShipType || (ship->flags & SOF_Dead)
+            || !allianceIsShipAlly(ship, universe.curPlayerPtr))
+        {
+            continue;
+        }
+        vecSub(d, *p, ship->posinfo.position);
+        dist = vecMagnitudeSquared(d);
+        if (dist < best)
+        {
+            best = dist;
+            nearest = ship;
+        }
+    }
+    if (nearest != NULL && best > VRW_FREE_LOOK_RANGE * VRW_FREE_LOOK_RANGE)
+    {
+        vector d;
+        real32 k;
+
+        vecSub(d, *p, nearest->posinfo.position);
+        k = VRW_FREE_LOOK_RANGE / fsqrt(best);
+        p->x = nearest->posinfo.position.x + d.x * k;
+        p->y = nearest->posinfo.position.y + d.y * k;
+        p->z = nearest->posinfo.position.z + d.z * k;
+    }
+}
+
+static void vrwFreeLookStart(void)
+{
+    CameraStackEntry* entry = currentCameraStackEntry(&universe.mainCameraCommand);
+
+    if (!vrw.freeLook)
+    {
+        vrw.freeLookat = vrwRememberCamera()->lookatpoint;
+        vrw.freeTarget = vrw.freeLookat;
+        SDL_Log("VR: free look on at (%.0f %.0f %.0f)", vrw.freeLookat.x,
+                vrw.freeLookat.y, vrw.freeLookat.z);
+    }
+    vrw.freeLook = TRUE;
+    vrw.freeEntry = entry;
+    vrw.freeShipCount = entry->focus.numShips;
+    vrw.freeFirstShip = entry->focus.numShips > 0 ? (void*)entry->focus.ShipPtr[0] : NULL;
+}
+
+bool32 vrWorldFreeLookat(void* stackEntry, real32 out[3])
+{
+    CameraStackEntry* entry = (CameraStackEntry*)stackEntry;
+
+    if (!vrw.freeLook)
+    {
+        return FALSE;
+    }
+    if (entry != vrw.freeEntry || entry->focus.numShips != vrw.freeShipCount
+        || (entry->focus.numShips > 0
+            && (void*)entry->focus.ShipPtr[0] != vrw.freeFirstShip))
+    {
+        SDL_Log("VR: free look off (the focus changed: entry %p->%p, ships %d->%d)",
+                vrw.freeEntry, (void*)entry, (int)vrw.freeShipCount,
+                (int)entry->focus.numShips);
+        vrw.freeLook = FALSE;
+        return FALSE;
+    }
+    /* ease toward a jump's target; a glide moves both together */
+    vrw.freeLookat.x += (vrw.freeTarget.x - vrw.freeLookat.x) * 0.18f;
+    vrw.freeLookat.y += (vrw.freeTarget.y - vrw.freeLookat.y) * 0.18f;
+    vrw.freeLookat.z += (vrw.freeTarget.z - vrw.freeLookat.z) * 0.18f;
+    out[0] = vrw.freeLookat.x;
+    out[1] = vrw.freeLookat.y;
+    out[2] = vrw.freeLookat.z;
+    return TRUE;
+}
+
+void vrWorldGlide(real32 forward, real32 right, real32 yawFromView, real32 seconds)
+{
+    Camera* cam = vrwRememberCamera();
+    real32 fx, fy, mag, c, s, gx, gy, speed;
+    vector step;
+
+    if (!vrw.worldValid || vrwCameraLocked() || seconds <= 0.0f)
+    {
+        return;
+    }
+    fx = cam->lookatpoint.x - cam->eyeposition.x;
+    fy = cam->lookatpoint.y - cam->eyeposition.y;
+    mag = fsqrt(fx * fx + fy * fy);
+    if (mag < 1e-3f)
+    {
+        fx = 1.0f; fy = 0.0f;
+    }
+    else
+    {
+        fx /= mag; fy /= mag;
+    }
+    /* turn the view's forward to the player's heading (Z is up; positive
+       angles turn left in both frames, since the mapping is a rotation) */
+    c = (real32)cos(yawFromView);
+    s = (real32)sin(yawFromView);
+    gx = fx * c - fy * s;
+    gy = fx * s + fy * c;
+    /* the same stick deflection covers the same share of the view at any
+       zoom: speed follows the camera's distance */
+    speed = (vrw.sensorsOverlay ? vrw.sensorDistance : cam->distance) * 0.9f;
+    step.x = (gx * forward + gy * right) * speed * seconds;
+    step.y = (gy * forward - gx * right) * speed * seconds;
+    step.z = 0.0f;
+
+    if (vrw.sensorsOverlay)
+    {
+        Camera* actual = vrwActualCamera();
+
+        vecAddTo(vrw.sensorLookat, step);
+        actual->lookatpoint = cam->lookatpoint = vrw.sensorLookat;
+        vrwCameraTouched(CAM_USER_MOVED);
+        return;
+    }
+    vrwFreeLookStart();
+    vecAddTo(vrw.freeLookat, step);
+    vecAddTo(vrw.freeTarget, step);
+    vrwClampToAllies(&vrw.freeLookat);
+    vrwClampToAllies(&vrw.freeTarget);
+    vrwCameraTouched(CAM_USER_MOVED);
+}
+
+/* Where a hand's beam meets the horizontal plane through z, or FALSE if it
+   runs parallel, points away, or would land absurdly far off. */
+static bool32 vrwRayPlane(vrwray const* ray, real32 z, real32 maxT, vector* out)
+{
+    real32 t;
+
+    if (!(ray->dir.z > 1e-4f || ray->dir.z < -1e-4f))
+    {
+        return FALSE;
+    }
+    t = (z - ray->origin.z) / ray->dir.z;
+    if (!(t > 0.0f) || t > maxT)
+    {
+        return FALSE;
+    }
+    out->x = ray->origin.x + ray->dir.x * t;
+    out->y = ray->origin.y + ray->dir.y * t;
+    out->z = z;
+    return TRUE;
+}
+
+bool32 vrWorldJump(sdword hand)
+{
+    vrwray const* ray;
+    Camera* cam = vrwRememberCamera();
+    SpaceObjRotImpTarg* hover;
+    vector point;
+    bool32 havePoint = FALSE;
+    MaxSelection one;
+    FocusCommand* ships = NULL;
+
+    if (hand < 0 || hand > 1 || !vrw.worldValid || vrwCameraLocked())
+    {
+        return FALSE;
+    }
+    ray = &vrw.ray[hand];
+    if (!ray->valid)
+    {
+        return FALSE;
+    }
+    hover = ray->hover;
+
+    if (hover != NULL && hover->objtype == OBJ_ShipType && !(hover->flags & SOF_Dead))
+    {
+        one.numShips = 1;
+        one.ShipPtr[0] = (Ship*)hover;
+        ships = (FocusCommand*)&one;
+    }
+    else if (vrw.sensorsOverlay && ray->hoverBlob != NULL
+             && ray->hoverBlob->blobShips != NULL
+             && ray->hoverBlob->blobShips->numShips > 0)
+    {
+        ships = (FocusCommand*)ray->hoverBlob->blobShips;
+    }
+    else if (hover != NULL && !(hover->flags & SOF_Dead))
+    {
+        point = hover->collInfo.collPosition;
+        havePoint = TRUE;
+    }
+    else
+    {
+        real32 z = vrw.sensorsOverlay ? vrw.sensorLookat.z : cam->lookatpoint.z;
+        real32 reach = (vrw.sensorsOverlay ? vrw.sensorDistance : cam->distance) * 6.0f;
+
+        havePoint = vrwRayPlane(ray, z, reach, &point);
+    }
+    if (ships == NULL && !havePoint)
+    {
+        return FALSE;
+    }
+
+    /* from the sensor view: come back down to the normal view, there */
+    if (vrw.sensorsOverlay)
+    {
+        vrWorldToggleSensors();
+    }
+    if (ships != NULL)
+    {
+        ccFocus(&universe.mainCameraCommand, ships);
+        tutGameMessage("KB_Focus");
+        SDL_Log("VR: jump to %d ship(s)", (int)ships->numShips);
+    }
+    else
+    {
+        vrwFreeLookStart();
+        vrwClampToAllies(&point);
+        vrw.freeTarget = point;
+        SDL_Log("VR: jump to point (%.0f %.0f %.0f)", point.x, point.y, point.z);
+    }
+    return TRUE;
 }
 
 /*-----------------------------------------------------------------------------
@@ -3869,6 +4167,27 @@ void vrWorldDrawOverlays(void)
         primLine3(&shadow, &vrw.moveDestination, moveColor);
         primLine3(&selCentrePoint, &shadow, moveColor);
         primCircleOutline3(&vrw.moveDestination, ring, 16, 0, hoverColor, Z_AXIS);
+        /* Ghost of the formation: each ship's place relative to the
+           selection's centre, carried to the destination. Not when the order
+           is going to an object - there it would claim a formation the ships
+           will not take up. */
+        if (!vrw.moveSnapped)
+        {
+            sdword i;
+            sdword count = selSelected.numShips < 64 ? selSelected.numShips : 64;
+
+            for (i = 0; i < count; i++)
+            {
+                Ship const* ship = selSelected.ShipPtr[i];
+                vector ghost;
+                real32 r = vrwHullRadius((SpaceObjRotImpTarg const*)ship);
+
+                ghost.x = vrw.moveDestination.x + ship->posinfo.position.x - selCentrePoint.x;
+                ghost.y = vrw.moveDestination.y + ship->posinfo.position.y - selCentrePoint.y;
+                ghost.z = vrw.moveDestination.z + ship->posinfo.position.z - selCentrePoint.z;
+                primCircleOutline3(&ghost, r > 10.0f ? r : 10.0f, 12, 0, moveColor, Z_AXIS);
+            }
+        }
     }
 
     rndTextureEnable(oldTexture);

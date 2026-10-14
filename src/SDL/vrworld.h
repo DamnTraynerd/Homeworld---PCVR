@@ -193,7 +193,9 @@ bool32 vrWorldSensorsBriefing(void);
    both enters and leaves. Returns TRUE when it is open afterwards. */
 bool32 vrWorldToggleSensors(void);
 void vrWorldSensorsOrbit(real32 deltaYaw, real32 deltaPitch);
-void vrWorldSensorsZoom(real32 ratio);
+/* TRUE when the sensor view is already at its nearest (zooming in) or
+   furthest (zooming out) and could not go further. */
+bool32 vrWorldSensorsZoom(real32 ratio);
 
 /* The blob under either hand's ray while the map is up, or NULL. Picking on
    the map goes through the blobs rather than universe.RenderList - see
@@ -238,6 +240,21 @@ bool32 vrWorldManagerPanelAnchor(real32 outPosMetres[3], real32* outRadiusMetres
 
 /* TRUE while a full-screen manager is open (panel should own the pointer) */
 bool32 vrWorldManagerActive(void);
+
+/* PC VR 0.10 navigation and moves. */
+bool32 vrWorldMoveSnapped(void);
+real32 vrWorldMoveHeight(void);
+/* Glide the camera's focus across the flat movement plane. forward/right are
+   stick deflections (-1..1) relative to a heading turned yawFromView radians
+   from the view's own forward (positive = left). */
+void   vrWorldGlide(real32 forward, real32 right, real32 yawFromView, real32 seconds);
+/* Fly the camera's focus to whatever the hand's beam is on: a ship focuses
+   on it; anything else, or empty space, moves the focus point there. From
+   the sensor view this also returns to the normal view. */
+bool32 vrWorldJump(sdword hand);
+/* Called by the camera each tick: TRUE (and the point) while the focus is
+   being steered by glide or jump rather than by the focus stack. */
+bool32 vrWorldFreeLookat(void* stackEntry, real32 out[3]);
 
 /* Selection editing for the VR ship list. TRUE when the selection changed. */
 bool32 vrWorldSelectionRemoveType(sdword shiptype);

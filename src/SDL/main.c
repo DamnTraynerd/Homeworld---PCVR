@@ -46,6 +46,7 @@
 #include "Key.h"
 #include "LaunchMgr.h"
 #include "main.h"
+#include "pcvrversion.h"
 #ifdef _WIN32
 #include <io.h>
 #endif
