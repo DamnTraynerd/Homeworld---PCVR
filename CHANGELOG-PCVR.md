@@ -2,9 +2,18 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.7.3"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.7.4"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.7.4 — review fixes
+From a full review of every change since Unbound 0.14, plus tests on 16:9 and
+5:4 screens and a five-minute play session:
+- Text on the monitor is crisp again when playing flat. The smoothed text
+  added for VR panels in 0.5 was also applied without a headset; it now only
+  applies when VR is running.
+- The mouse stays on the picture's edge when moved over the black bars,
+  instead of giving the game positions outside its screen.
 
 ## 0.7.3 — correct proportions on widescreen monitors
 - The game is laid out for a 4:3 screen and was stretched to fill the

@@ -1894,6 +1894,15 @@ void mousePoll(void)
         // scale the mouse position to the UI resolution in case render resolution is different
         mouseCursorXPosition = (sdword)((real32)(mouseCursorXPosition - MAIN_WindowOffsetX) * (real32)MAIN_WindowWidth / (real32)MAIN_WindowWidthActual);
         mouseCursorYPosition = (sdword)((real32)(mouseCursorYPosition - MAIN_WindowOffsetY) * (real32)MAIN_WindowHeight / (real32)MAIN_WindowHeightActual);
+        // over the black bars beside a pillarboxed picture: stay on its edge
+        // rather than handing the UI coordinates outside its own screen
+        if (MAIN_WindowOffsetX != 0 || MAIN_WindowOffsetY != 0)
+        {
+            if (mouseCursorXPosition < 0) mouseCursorXPosition = 0;
+            if (mouseCursorYPosition < 0) mouseCursorYPosition = 0;
+            if (mouseCursorXPosition > MAIN_WindowWidth - 1) mouseCursorXPosition = MAIN_WindowWidth - 1;
+            if (mouseCursorYPosition > MAIN_WindowHeight - 1) mouseCursorYPosition = MAIN_WindowHeight - 1;
+        }
     }
     //perform client area enter/exit logic to hide/show Windows system cursor
     /*

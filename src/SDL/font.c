@@ -37,9 +37,12 @@
    again by the compositor, where point-sampled staircases read as jagged,
    shimmering text; linear sampling gives clean edges instead. Safe because
    glyphs are packed with GLFONT_X/Y_SPACING transparent gaps, so filtering
-   cannot bleed one into the next. (The Quest build is left as it was.) */
+   cannot bleed one into the next. Decided when the glyph pages are built,
+   which is after the VR session starts, so a PC VR build running flat keeps
+   crisp text. (The Quest build is left as it was.) */
 #if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
-#define GLFONT_FILTER        GL_LINEAR
+#include "vr.h"
+#define GLFONT_FILTER        (vrActive() ? GL_LINEAR : GL_NEAREST)
 #else
 #define GLFONT_FILTER        GL_NEAREST
 #endif
