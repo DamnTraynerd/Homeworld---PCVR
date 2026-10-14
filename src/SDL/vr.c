@@ -127,7 +127,7 @@
 #define VR_WHEEL_REPEAT_NS   110000000LL  /* interval once it is repeating */
 
 #define VR_CARD_CONTROLS_WIN_W   330    /* layout size, logical UI pixels */
-#define VR_CARD_CONTROLS_WIN_H   444    /* 35 rows at 12px, with margins */
+#define VR_CARD_CONTROLS_WIN_H   456    /* 36 rows at 12px, with margins */
 #define VR_CARD_CONTROLS_WIDTH   0.24f  /* physical width, metres */
 #define VR_CARD_STATUS_WIN_W     340    /* wider: objectives are sentences */
 #define VR_CARD_STATUS_WIN_H     320
@@ -325,6 +325,8 @@ typedef struct {
     XrAction     hapticAction;
     XrAction     pauseAction;       /* Steam Frame: left d-pad up */
     XrAction     undoAction;        /* Steam Frame: left d-pad down */
+    XrAction     viewModeAction;    /* Steam Frame: right Y - table / bridge */
+    bool32       prevViewMode;
     bool32       frameExtension;    /* XR_VALVE_frame_controller_interaction on */
     bool32       pauseOnDpad;       /* the pause action is bound this session */
     bool32       prevPause;
@@ -1098,6 +1100,10 @@ static bool32 vrCreateActions(void)
     strcpy(actionInfo.localizedActionName, "Undo");
     VR_CHECK("xrCreateAction undo", xrCreateAction(vr.actionSet, &actionInfo, &vr.undoAction));
 
+    strcpy(actionInfo.actionName, "view_mode");
+    strcpy(actionInfo.localizedActionName, "Table / bridge view");
+    VR_CHECK("xrCreateAction view_mode", xrCreateAction(vr.actionSet, &actionInfo, &vr.viewModeAction));
+
     actionInfo.actionType = XR_ACTION_TYPE_VECTOR2F_INPUT;
     strcpy(actionInfo.actionName, "thumbstick");
     strcpy(actionInfo.localizedActionName, "Thumbstick");
@@ -1291,6 +1297,7 @@ static bool32 vrCreateActions(void)
             { &vr.backAction,       "/user/hand/right/input/b/click" },
             { &vr.pauseAction,      "/user/hand/left/input/dpad_up/click" },
             { &vr.undoAction,       "/user/hand/left/input/dpad_down/click" },
+            { &vr.viewModeAction,   "/user/hand/right/input/y/click" },
             { &vr.stickAction,      "/user/hand/left/input/thumbstick" },
             { &vr.stickAction,      "/user/hand/right/input/thumbstick" },
             { &vr.stickClickAction, "/user/hand/left/input/thumbstick/click" },
@@ -1522,7 +1529,7 @@ typedef struct {
     bool32 active;
     char   path[512];
     XrPosef pose[VR_HAND_COUNT];
-    bool32 button[VR_HAND_COUNT][7];
+    bool32 button[VR_HAND_COUNT][8];
     real32 stick[VR_HAND_COUNT][2];
 } vrtestinput;
 
@@ -1588,11 +1595,11 @@ static void vrTestInputRead(void)
         }
         else if (strcmp(cmd, "btn") == 0 && sscanf(line, "%*s %*s %15s %f", name, &a) == 2)
         {
-            static char const* names[7] = {"select", "context", "back", "grip",
-                                           "stickclick", "pause", "undo"};
+            static char const* names[8] = {"select", "context", "back", "grip",
+                                           "stickclick", "pause", "undo", "view"};
             uword i;
 
-            for (i = 0; i < 7; i++)
+            for (i = 0; i < 8; i++)
             {
                 if (strcmp(name, names[i]) == 0)
                 {
@@ -2957,6 +2964,7 @@ static void vrCardDrawControls(vrcard const* card)
         {"Stick up/down",        "zoom"},
         {"Stick flick sideways", "next ship"},
         {"Click stick",          "sensor view"},
+        {vr.pauseOnDpad ? "Y" : "", vr.pauseOnDpad ? "table / bridge view" : NULL},
         {"",                     NULL},
         {"LEFT HAND  commands",  NULL},
         {"Tap trigger",          "command wheel"},
@@ -4206,6 +4214,7 @@ static bool32 vrActionPressedHand(XrAction action, uword hand)
         if (action == vr.stickClickAction) return vrTest.button[hand][4];
         if (action == vr.pauseAction)      return vrTest.button[hand][5];
         if (action == vr.undoAction)       return vrTest.button[hand][6];
+        if (action == vr.viewModeAction)   return vrTest.button[hand][7];
     }
 
     memset(&getInfo, 0, sizeof(getInfo));
@@ -4841,6 +4850,20 @@ static void vrUpdateInput(XrTime time)
         }
         vr.prevPause = pause;
         vr.prevUndo = undo;
+    }
+
+    /* Steam Frame right Y: switch between the table and bridge views */
+    {
+        bool32 viewMode = vrActionPressedHand(vr.viewModeAction, VR_HAND_RIGHT);
+
+        if (viewMode && !vr.prevViewMode && vr.worldInteractive && gameIsRunning
+            && !vrWorldManagerActive())
+        {
+            vrViewPlace(time, vr.viewMode == VR_VIEW_TABLE ? VR_VIEW_BRIDGE
+                                                           : VR_VIEW_TABLE, TRUE);
+            vrHapticPulse(VR_HAND_RIGHT, 0.40f, 40000000);
+        }
+        vr.prevViewMode = viewMode;
     }
     /* A manager owns the pointer as soon as the game opens it, but it only
        takes input away from the world once its panel has actually reached

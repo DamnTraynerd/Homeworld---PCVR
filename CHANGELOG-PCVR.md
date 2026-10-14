@@ -2,9 +2,15 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.9.1"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.9.2"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.9.2 — table / bridge on a button
+- Steam Frame: the right controller's **Y** button switches between the
+  table and bridge views (it also stays on the command wheel). Other
+  controllers have no spare right-hand button, so there it is on the wheel
+  only.
 
 ## 0.9.1 — Steam Frame d-pad
 - The game now uses the Steam Frame controllers' own layout when SteamVR
