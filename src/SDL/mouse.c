@@ -498,7 +498,7 @@ void mousePositionSet(sdword x, sdword y)
     */
 
     if (!mouseClip)
-        SDL_WarpMouseInWindow(NULL, x * (real32)MAIN_WindowWidthActual/(real32)MAIN_WindowWidth, y * (real32)MAIN_WindowHeightActual/(real32)MAIN_WindowHeight);
+        SDL_WarpMouseInWindow(NULL, MAIN_WindowOffsetX + x * (real32)MAIN_WindowWidthActual/(real32)MAIN_WindowWidth, MAIN_WindowOffsetY + y * (real32)MAIN_WindowHeightActual/(real32)MAIN_WindowHeight);
 }
 
 /*-----------------------------------------------------------------------------
@@ -1872,8 +1872,8 @@ void mousePoll(void)
            clip rect to that. Clipping semantics are kept; only the source of
            the position changes. */
         SDL_GetMouseState(&mouseCursorXPosition, &mouseCursorYPosition);
-        mouseCursorXPosition = (sdword)((real32)mouseCursorXPosition * (real32)MAIN_WindowWidth / (real32)MAIN_WindowWidthActual);
-        mouseCursorYPosition = (sdword)((real32)mouseCursorYPosition * (real32)MAIN_WindowHeight / (real32)MAIN_WindowHeightActual);
+        mouseCursorXPosition = (sdword)((real32)(mouseCursorXPosition - MAIN_WindowOffsetX) * (real32)MAIN_WindowWidth / (real32)MAIN_WindowWidthActual);
+        mouseCursorYPosition = (sdword)((real32)(mouseCursorYPosition - MAIN_WindowOffsetY) * (real32)MAIN_WindowHeight / (real32)MAIN_WindowHeightActual);
         mouseClipPointToRect(&mouseCursorXPosition, &mouseCursorYPosition, &mouseClipRect);
         mousePositionSet(mouseCursorXPosition, mouseCursorYPosition);
     }
@@ -1892,8 +1892,8 @@ void mousePoll(void)
         SDL_GetMouseState(&mouseCursorXPosition, &mouseCursorYPosition);
 
         // scale the mouse position to the UI resolution in case render resolution is different
-        mouseCursorXPosition = (sdword)((real32)mouseCursorXPosition * (real32)MAIN_WindowWidth / (real32)MAIN_WindowWidthActual);
-        mouseCursorYPosition = (sdword)((real32)mouseCursorYPosition * (real32)MAIN_WindowHeight / (real32)MAIN_WindowHeightActual);
+        mouseCursorXPosition = (sdword)((real32)(mouseCursorXPosition - MAIN_WindowOffsetX) * (real32)MAIN_WindowWidth / (real32)MAIN_WindowWidthActual);
+        mouseCursorYPosition = (sdword)((real32)(mouseCursorYPosition - MAIN_WindowOffsetY) * (real32)MAIN_WindowHeight / (real32)MAIN_WindowHeightActual);
     }
     //perform client area enter/exit logic to hide/show Windows system cursor
     /*

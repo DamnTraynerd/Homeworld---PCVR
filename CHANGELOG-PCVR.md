@@ -2,9 +2,21 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.7.2"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.7.3"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.7.3 — correct proportions on widescreen monitors
+- The game is laid out for a 4:3 screen and was stretched to fill the
+  window — about 1.8x too wide on a 21:9 ultrawide. On the monitor it now keeps
+  its proportions, centred with black bars at the sides (or top and bottom on
+  a taller screen).
+- `/stretch` launch option restores the old stretch-to-fill behaviour.
+- Mouse, clipping areas, the ship preview in the managers, ship selection and
+  labels, cutscene letterboxing and screenshots all account for the bars. Some
+  clipping areas were also wrong before whenever the screen resolution differed
+  from 1024x768; they now scale correctly.
+- VR is unchanged by this (the headset view never used the monitor's shape).
 
 ## 0.7.2 — save crash fix
 - Fixed a crash a few seconds into the game: the training mission's first

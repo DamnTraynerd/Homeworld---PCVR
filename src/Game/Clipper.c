@@ -438,8 +438,8 @@ bool32 clipPointToScreenWithMatrices(
     viewportS.x *= (real32)MAIN_WindowWidth/MAIN_WindowWidthActual;
     viewportS.y *= (real32)MAIN_WindowHeight/MAIN_WindowHeightActual;
 
-    viewportT.x = viewportS.x + (real32)param[0];
-    viewportT.y = viewportS.y + (real32)param[1];
+    viewportT.x = viewportS.x + (real32)(param[0] - MAIN_WindowOffsetX) * (real32)MAIN_WindowWidth / MAIN_WindowWidthActual;
+    viewportT.y = viewportS.y + (real32)(param[1] - MAIN_WindowOffsetY) * (real32)MAIN_WindowHeight / MAIN_WindowHeightActual;
     viewportT.z = DEPTH_SCALE * ((1.0f - 0.0f) / 2.0f + 0.0f);
 
     vbObj[0].x = p->x;
@@ -632,8 +632,8 @@ bool32 clipLineToScreen(
     viewportS.x *= (real32)MAIN_WindowWidth/MAIN_WindowWidthActual;
     viewportS.y *= (real32)MAIN_WindowHeight/MAIN_WindowHeightActual;
 
-    viewportT.x = viewportS.x + (real32)param[0];
-    viewportT.y = viewportS.y + (real32)param[1];
+    viewportT.x = viewportS.x + (real32)(param[0] - MAIN_WindowOffsetX) * (real32)MAIN_WindowWidth / MAIN_WindowWidthActual;
+    viewportT.y = viewportS.y + (real32)(param[1] - MAIN_WindowOffsetY) * (real32)MAIN_WindowHeight / MAIN_WindowHeightActual;
     viewportT.z = DEPTH_SCALE * ((1.0f - 0.0f) / 2.0f + 0.0f);
 
     vbObj[0].x = pa->x;

@@ -1022,6 +1022,9 @@ bool32 setupPixelFormat()
         fprintf(stderr, "VR: OpenXR unavailable, running flat\n");
     }
 #endif
+#ifndef __EMSCRIPTEN__
+    rndFitAspect();
+#endif
 
 	lastWidth  = MAIN_WindowWidth;
 	lastHeight = MAIN_WindowHeight;
@@ -4783,8 +4786,125 @@ void rndClear(void)
     Outputs     :
     Return      :
 ----------------------------------------------------------------------------*/
+/*-----------------------------------------------------------------------------
+    Name        : rndFitAspect
+    Description : Keep the picture's shape on a window of a different shape.
+                  Everything is laid out for the UI resolution (4:3, 1024x768),
+                  and was stretched to fill the window - 1.8x wide on a 21:9
+                  monitor. The picture now gets the largest centred area of
+                  the UI's shape (pillarboxed or letterboxed), unless /stretch
+                  asks for the old behaviour. MAIN_WindowWidth/HeightActual
+                  become the size of that area, so every existing UI-to-pixel
+                  conversion stays correct, and MAIN_WindowOffsetX/Y say where
+                  it is. VR keeps the whole window: its panels copy it.
+----------------------------------------------------------------------------*/
+void rndFitAspect(void)
+{
+    int fullWidth = 0, fullHeight = 0;
+    sdword width, height;
+
+    SDL_GL_GetDrawableSize(sdlwindow, &fullWidth, &fullHeight);
+    width = fullWidth;
+    height = fullHeight;
+    MAIN_WindowOffsetX = 0;
+    MAIN_WindowOffsetY = 0;
+
+    if (!mainStretchToFit && MAIN_WindowWidth > 0 && MAIN_WindowHeight > 0
+        && fullWidth > 0 && fullHeight > 0
+#ifdef HW_ENABLE_VR
+        && !vrActive()
+#endif
+        )
+    {
+        real64 uiAspect = (real64)MAIN_WindowWidth / (real64)MAIN_WindowHeight;
+        real64 windowAspect = (real64)fullWidth / (real64)fullHeight;
+
+        if (windowAspect > uiAspect * 1.01)
+        {
+            width = (sdword)((real64)fullHeight * uiAspect + 0.5);
+            MAIN_WindowOffsetX = (fullWidth - width) / 2;
+        }
+        else if (windowAspect < uiAspect / 1.01)
+        {
+            height = (sdword)((real64)fullWidth / uiAspect + 0.5);
+            MAIN_WindowOffsetY = (fullHeight - height) / 2;
+        }
+    }
+    MAIN_WindowWidthActual = width;
+    MAIN_WindowHeightActual = height;
+    glViewport(MAIN_WindowOffsetX, MAIN_WindowOffsetY, width, height);
+    printf("Picture area: %dx%d at %d,%d in a %dx%d window%s\n",
+           (int)width, (int)height, (int)MAIN_WindowOffsetX, (int)MAIN_WindowOffsetY,
+           fullWidth, fullHeight, mainStretchToFit ? " (stretched)" : "");
+}
+
+/*-----------------------------------------------------------------------------
+    Name        : rndScissorUI
+    Description : glScissor for a rectangle given in UI coordinates (origin at
+                  the bottom-left, as glScissor), mapped to window pixels.
+                  The callers passed UI coordinates straight to glScissor,
+                  which is only right when the window is exactly the UI
+                  resolution.
+----------------------------------------------------------------------------*/
+void rndScissorUI(sdword x, sdword y, sdword width, sdword height)
+{
+    real32 sx = (real32)MAIN_WindowWidthActual / (real32)MAIN_WindowWidth;
+    real32 sy = (real32)MAIN_WindowHeightActual / (real32)MAIN_WindowHeight;
+
+    glScissor(MAIN_WindowOffsetX + (GLint)((real32)x * sx),
+              MAIN_WindowOffsetY + (GLint)((real32)y * sy),
+              (GLsizei)((real32)width * sx + 0.5f),
+              (GLsizei)((real32)height * sy + 0.5f));
+}
+
+/* Black out the bars around a pillarboxed picture. Frames are cleared to the
+   game's background colour across the whole window, so without this the
+   bars show that colour (or whatever an earlier screen left there). */
+static void rndBlackBars(void)
+{
+    int fullWidth = 0, fullHeight = 0;
+    GLboolean hadScissor;
+    GLint box[4];
+    real32 clearColor[4];
+
+    if (MAIN_WindowOffsetX == 0 && MAIN_WindowOffsetY == 0)
+    {
+        return;
+    }
+    SDL_GL_GetDrawableSize(sdlwindow, &fullWidth, &fullHeight);
+    hadScissor = glIsEnabled(GL_SCISSOR_TEST);
+    glGetIntegerv(GL_SCISSOR_BOX, box);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE, (GLfloat*)clearColor);
+
+    glEnable(GL_SCISSOR_TEST);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    if (MAIN_WindowOffsetX > 0)
+    {
+        glScissor(0, 0, MAIN_WindowOffsetX, fullHeight);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glScissor(MAIN_WindowOffsetX + MAIN_WindowWidthActual, 0,
+                  fullWidth - MAIN_WindowOffsetX - MAIN_WindowWidthActual, fullHeight);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    if (MAIN_WindowOffsetY > 0)
+    {
+        glScissor(0, 0, fullWidth, MAIN_WindowOffsetY);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glScissor(0, MAIN_WindowOffsetY + MAIN_WindowHeightActual,
+                  fullWidth, fullHeight - MAIN_WindowOffsetY - MAIN_WindowHeightActual);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+    glClearColor(clearColor[0], clearColor[1], clearColor[2], clearColor[3]);
+    glScissor(box[0], box[1], box[2], box[3]);
+    if (!hadScissor)
+    {
+        glDisable(GL_SCISSOR_TEST);
+    }
+}
+
 void rndFlush(void)
 {
+    rndBlackBars();
     glFlush();
     primErrorMessagePrint();
 #ifdef HW_ENABLE_VR

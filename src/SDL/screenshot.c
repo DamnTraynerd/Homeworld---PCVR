@@ -138,7 +138,7 @@ void ssTakeScreenshot(const char* filename)
     {
         int result = 0;
         
-        glReadPixels(0, 0, MAIN_WindowWidthActual, MAIN_WindowHeightActual,
+        glReadPixels(MAIN_WindowOffsetX, MAIN_WindowOffsetY, MAIN_WindowWidthActual, MAIN_WindowHeightActual,
             GL_RGB, GL_UNSIGNED_BYTE, screenshot_buffer);
             
         _ssSaveScreenshot(screenshot_buffer, filename);

@@ -770,7 +770,7 @@ void tmNumberRUsDraw(featom *atom, regionhandle region)
     primRectSolid2(&rect, colRGB(0, 0, 0));
 
     glEnable(GL_SCISSOR_TEST);
-    glScissor(rect.x0, MAIN_WindowHeight - rect.y1, rect.x1 - rect.x0, rect.y1 - rect.y0);
+    rndScissorUI(rect.x0, MAIN_WindowHeight - rect.y1, rect.x1 - rect.x0, rect.y1 - rect.y0);
     glClear(GL_DEPTH_BUFFER_BIT);
     glDisable(GL_SCISSOR_TEST);
 

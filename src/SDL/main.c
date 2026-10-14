@@ -132,6 +132,9 @@ int MAIN_WindowHeight = 768;
 int MAIN_WindowDepth = 32;
 int MAIN_WindowWidthActual;
 int MAIN_WindowHeightActual;
+int MAIN_WindowOffsetX = 0;
+int MAIN_WindowOffsetY = 0;
+bool32 mainStretchToFit = FALSE;
 
 sdword mainWidthAdd = 0;
 sdword mainHeightAdd = 0;
@@ -752,6 +755,7 @@ commandoption commandOptions[] =
     entryVr("/fullscreen",          fullScreen, TRUE,                   " - display fullscreen with software renderer (default)."),
     entryVr("/window",              fullScreen, FALSE,                  " - display in a window."),
     entryVr("/noBorder",            showBorder, FALSE,                  " - no border on window."),
+    entryVr("/stretch",             mainStretchToFit, TRUE,             " - stretch the picture to fill a widescreen display instead of keeping its shape."),
     entryFnHidden("/minny",           EnableMiniRes,                      " - run at 320x240 resolution."),
     entryFn("/640",                 EnableLoRes,                        " - run at 640x480 resolution (default)."),
     entryFn("/800",                 EnableHiRes,                        " - run at 800x600 resolution."),

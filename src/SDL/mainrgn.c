@@ -5454,7 +5454,7 @@ void mrRegionDraw(regionhandle reg)
         if (nisIsRunning && nisFullyScissored && rndScissorEnabled)
         {
             glEnable(GL_SCISSOR_TEST);
-            glScissor(0, NIS_LetterHeight, MAIN_WindowWidth, MAIN_WindowHeight - NIS_LetterHeight * 2);
+            rndScissorUI(0, NIS_LetterHeight, MAIN_WindowWidth, MAIN_WindowHeight - NIS_LetterHeight * 2);
         }
         if (mrClearRenderEverything)
         {
@@ -5501,7 +5501,7 @@ void mrRegionDraw(regionhandle reg)
     if (nisIsRunning && nisFullyScissored && rndScissorEnabled)
     {
         glEnable(GL_SCISSOR_TEST);
-        glScissor(0, NIS_LetterHeight, MAIN_WindowWidth, MAIN_WindowHeight - NIS_LetterHeight * 2);
+        rndScissorUI(0, NIS_LetterHeight, MAIN_WindowWidth, MAIN_WindowHeight - NIS_LetterHeight * 2);
     }
     if (nisCaptureCamera)
     {

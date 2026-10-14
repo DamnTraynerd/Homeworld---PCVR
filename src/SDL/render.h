@@ -163,6 +163,8 @@ void rndClearToBlack(void);
 void rndAllClearToBlack(void);
 void rndClear(void);
 void rndFlush(void);
+void rndFitAspect(void);
+void rndScissorUI(sdword x, sdword y, sdword width, sdword height);
 
 //render utility functions
 void rndRenderAHomeworld(void* camera, void *world);

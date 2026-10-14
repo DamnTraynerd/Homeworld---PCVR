@@ -43,7 +43,7 @@ void mainCrashHandlerKeep(void);
    release it is built from. Bump it with every build handed out, and add
    the entry to CHANGELOG-PCVR.md. Shown in the window title, the in-game
    version line and the log. */
-#define HW_PCVR_VERSION             "0.7.2"
+#define HW_PCVR_VERSION             "0.7.3"
 #define HW_WINDOW_TITLE             "Homeworld: Unbound PCVR " HW_PCVR_VERSION
 #elif defined(HW_ENABLE_VR)
 #define HW_WINDOW_TITLE             "Homeworld: Unbound"
@@ -137,6 +137,13 @@ extern sdword MAIN_WindowHeight;
 extern sdword MAIN_WindowDepth;
 extern sdword MAIN_WindowWidthActual;
 extern sdword MAIN_WindowHeightActual;
+/* Where the game's picture sits inside the window, in pixels from the
+   bottom-left. Non-zero when the window is wider (or taller) than the UI's
+   4:3 shape and the picture is pillarboxed; MAIN_WindowWidth/HeightActual
+   are then the size of that picture, not of the window. */
+extern sdword MAIN_WindowOffsetX;
+extern sdword MAIN_WindowOffsetY;
+extern bool32 mainStretchToFit;
 
 
 extern sdword mainWindowWidth;

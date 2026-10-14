@@ -6,6 +6,7 @@
 //  Created 7/18/1997 by lmoloney
 // =============================================================================
 
+#include "render.h"
 #include "ConsMgr.h"
 
 #include "CommandLayer.h"
@@ -3059,7 +3060,7 @@ void cmNumberRUsDraw(featom *atom, regionhandle region)
     primRectSolid2(&rect, CM_BackgroundColor);
 
     glEnable(GL_SCISSOR_TEST);
-    glScissor(rect.x0, MAIN_WindowHeight - rect.y1, rect.x1 - rect.x0, rect.y1 - rect.y0);
+    rndScissorUI(rect.x0, MAIN_WindowHeight - rect.y1, rect.x1 - rect.x0, rect.y1 - rect.y0);
     glClear(GL_DEPTH_BUFFER_BIT);
     glDisable(GL_SCISSOR_TEST);
 
@@ -3099,7 +3100,7 @@ void cmTotalRUsDraw(featom *atom, regionhandle region)
     primRectSolid2(&rect, CM_BackgroundColor);
 
     glEnable(GL_SCISSOR_TEST);
-    glScissor(rect.x0, MAIN_WindowHeight - rect.y1, rect.x1 - rect.x0, rect.y1 - rect.y0);
+    rndScissorUI(rect.x0, MAIN_WindowHeight - rect.y1, rect.x1 - rect.x0, rect.y1 - rect.y0);
     glClear(GL_DEPTH_BUFFER_BIT);
     glDisable(GL_SCISSOR_TEST);
 
@@ -3171,7 +3172,7 @@ void cmTotalShipsDraw(featom *atom, regionhandle region)
     primRectSolid2(&rect, CM_BackgroundColor);
 
     glEnable(GL_SCISSOR_TEST);
-    glScissor(rect.x0, MAIN_WindowHeight - rect.y1, rect.x1 - rect.x0, rect.y1 - rect.y0);
+    rndScissorUI(rect.x0, MAIN_WindowHeight - rect.y1, rect.x1 - rect.x0, rect.y1 - rect.y0);
     glClear(GL_DEPTH_BUFFER_BIT);
     glDisable(GL_SCISSOR_TEST);
 

@@ -457,7 +457,7 @@ void svShipViewRender(featom* atom, regionhandle region)
     // original code: glViewport(drawRect.x0, MAIN_WindowHeight - drawRect.y1, width, height);
     float factorX = (float)viewPort[2]/(float)MAIN_WindowWidth;
     float factorY = (float)viewPort[3]/(float)MAIN_WindowHeight;
-    glViewport(drawRect.x0 * factorX, viewPort[3] - drawRect.y1 * factorY, width * factorX, height * factorY);
+    glViewport(viewPort[0] + drawRect.x0 * factorX, viewPort[1] + viewPort[3] - drawRect.y1 * factorY, width * factorX, height * factorY);
     
     primModeSet2();
     if (!resetRender)
@@ -468,7 +468,7 @@ void svShipViewRender(featom* atom, regionhandle region)
 
     glEnable(GL_SCISSOR_TEST);
     glGetIntegerv(GL_SCISSOR_BOX, box);
-    glScissor(drawRect.x0, MAIN_WindowHeight - drawRect.y1, width, height);
+    rndScissorUI(drawRect.x0, MAIN_WindowHeight - drawRect.y1, width, height);
     glClear(GL_DEPTH_BUFFER_BIT);
     glDisable(GL_SCISSOR_TEST);
 
