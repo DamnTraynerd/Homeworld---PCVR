@@ -239,6 +239,14 @@ bool32 vrWorldManagerPanelAnchor(real32 outPosMetres[3], real32* outRadiusMetres
 /* TRUE while a full-screen manager is open (panel should own the pointer) */
 bool32 vrWorldManagerActive(void);
 
+/* Selection editing for the VR ship list. TRUE when the selection changed. */
+bool32 vrWorldSelectionRemoveType(sdword shiptype);
+bool32 vrWorldSelectionKeepType(sdword shiptype);
+bool32 vrWorldSelectionAddType(sdword shiptype);
+bool32 vrWorldSelectionRemoveShip(void* ship);
+bool32 vrWorldSelectionOnlyShip(void* ship);
+bool32 vrWorldSelectionClear(void);
+
 /* Which manager is open, for diagnostics ("none" when none is) */
 char const* vrWorldManagerName(void);
 
@@ -323,6 +331,8 @@ typedef enum
        the floating HUD. Handled by the OpenXR layer. */
     VRW_CMD_VIEW_MODE,
     VRW_CMD_HUD,
+    /* PC VR: pause / resume (the P key) */
+    VRW_CMD_PAUSE,
 
     VRW_CMD_COUNT
 } vrworldcommand;

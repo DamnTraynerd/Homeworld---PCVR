@@ -2,9 +2,34 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.8"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.9"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.9 — ship list, pause, turning the battle
+- **Ship list in your left hand.** While ships are selected, a small panel
+  is held above your left controller like a phone, listing the selection by
+  ship type with a count and a health bar. Point at it with the right hand
+  and pull the trigger:
+  - a type's name keeps only that type selected;
+  - **>** opens the type into its individual ships (each with a health
+    bar; pull the trigger on one to select only that ship);
+  - **+** adds every ship of that type in view; **-** removes the type or
+    the ship;
+  - along the bottom: Select all, Clear, Focus, and Group 1-9 (save the
+    selection as a numbered group).
+  The right stick scrolls a long list while you point at it. Drop your
+  left hand and the list goes out of view; it takes the controls card's
+  place while anything is selected.
+- **Pause**: tap the left stick click to pause or resume. A "PAUSED" sign
+  appears on the HUD, and you can still select ships and give orders while
+  paused. Also on the command wheel (Pause / Resume).
+- **Hold** the left stick click for half a second to focus on the selection
+  and bring the battle back in front of you (that used to be a plain click).
+- **Turn the battle 30 degrees** by flicking the left stick left or right
+  (a quick 0.15 s turn; keep holding to keep turning). Left stick up/down
+  raises and lowers the table. (The left stick used to orbit the game
+  camera.)
 
 ## 0.8 — playing it in VR
 From the first headset test: the controls were hard to use, the training's

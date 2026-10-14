@@ -43,7 +43,7 @@ void mainCrashHandlerKeep(void);
    release it is built from. Bump it with every build handed out, and add
    the entry to CHANGELOG-PCVR.md. Shown in the window title, the in-game
    version line and the log. */
-#define HW_PCVR_VERSION             "0.8"
+#define HW_PCVR_VERSION             "0.9"
 #define HW_WINDOW_TITLE             "Homeworld: Unbound PCVR " HW_PCVR_VERSION
 #elif defined(HW_ENABLE_VR)
 #define HW_WINDOW_TITLE             "Homeworld: Unbound"

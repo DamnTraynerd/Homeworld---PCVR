@@ -670,6 +670,7 @@ bool32 vrWorldCommandEnabled(vrworldcommand cmd, sdword arg)
         case VRW_CMD_VIEW_DISTANCE:
         case VRW_CMD_VIEW_MODE:
         case VRW_CMD_HUD:
+        case VRW_CMD_PAUSE:
             return TRUE;
         default:
             break;
@@ -773,6 +774,111 @@ static bool32 vrwSelectAllVisible(void)
         tutGameMessage("Game_SelectingRect");
     }
     return changed;
+}
+
+/*-----------------------------------------------------------------------------
+    Selection editing for the VR ship list (PC VR 0.9). Each returns TRUE when
+    the selection changed. Ships come in as void* so the header needs no
+    game-object includes; every one is checked against the live selection
+    before it is used.
+----------------------------------------------------------------------------*/
+static bool32 vrwSelectionChanged(bool32 changed)
+{
+    if (changed)
+    {
+        ioUpdateShipTotals();
+    }
+    return changed;
+}
+
+bool32 vrWorldSelectionRemoveType(sdword shiptype)
+{
+    bool32 changed = FALSE;
+    sdword i;
+
+    for (i = selSelected.numShips - 1; i >= 0; i--)
+    {
+        if ((sdword)selSelected.ShipPtr[i]->shiptype == shiptype)
+        {
+            selSelectionRemoveSingleShip(&selSelected, selSelected.ShipPtr[i]);
+            changed = TRUE;
+        }
+    }
+    return vrwSelectionChanged(changed);
+}
+
+bool32 vrWorldSelectionKeepType(sdword shiptype)
+{
+    bool32 changed = FALSE;
+    sdword i;
+
+    for (i = selSelected.numShips - 1; i >= 0; i--)
+    {
+        if ((sdword)selSelected.ShipPtr[i]->shiptype != shiptype)
+        {
+            selSelectionRemoveSingleShip(&selSelected, selSelected.ShipPtr[i]);
+            changed = TRUE;
+        }
+    }
+    return vrwSelectionChanged(changed);
+}
+
+/* every ship of this type in view, as the double-trigger type select does */
+bool32 vrWorldSelectionAddType(sdword shiptype)
+{
+    Node* node;
+    bool32 changed = FALSE;
+
+    for (node = universe.RenderList.head;
+         node != NULL && selSelected.numShips < COMMAND_MAX_SHIPS;
+         node = node->next)
+    {
+        SpaceObjRotImpTarg* candidate =
+            (SpaceObjRotImpTarg*)listGetStructOfNode(node);
+
+        if (vrwPlayerShipSelectable(candidate)
+            && (sdword)((Ship*)candidate)->shiptype == shiptype
+            && !selShipInSelection(selSelected.ShipPtr, selSelected.numShips,
+                                   (Ship*)candidate))
+        {
+            selSelectionAddSingleShip(&selSelected, (Ship*)candidate);
+            changed = TRUE;
+        }
+    }
+    return vrwSelectionChanged(changed);
+}
+
+bool32 vrWorldSelectionRemoveShip(void* ship)
+{
+    if (ship == NULL
+        || !selShipInSelection(selSelected.ShipPtr, selSelected.numShips, (Ship*)ship))
+    {
+        return FALSE;
+    }
+    selSelectionRemoveSingleShip(&selSelected, (Ship*)ship);
+    return vrwSelectionChanged(TRUE);
+}
+
+bool32 vrWorldSelectionOnlyShip(void* ship)
+{
+    if (ship == NULL
+        || !selShipInSelection(selSelected.ShipPtr, selSelected.numShips, (Ship*)ship)
+        || selSelected.numShips == 1)
+    {
+        return FALSE;
+    }
+    selSelectionSetSingleShip((Ship*)ship);
+    return vrwSelectionChanged(TRUE);
+}
+
+bool32 vrWorldSelectionClear(void)
+{
+    if (selSelected.numShips == 0)
+    {
+        return FALSE;
+    }
+    selSelectNone();
+    return vrwSelectionChanged(TRUE);
 }
 
 static bool32 vrwGroupStore(sdword group)
