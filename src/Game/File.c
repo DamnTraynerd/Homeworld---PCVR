@@ -684,6 +684,25 @@ bool8 fileMakeDirectory(char const* directoryName) {
     /* Reduce the path name. */
     fileNameReducePath(directoryCopy);
 
+#ifdef _WIN32
+    /* fileNameReducePath rebuilds every path with '/', but the walk below
+       splits on '\\' on Windows. Without this it found no separators, tried
+       to create the whole path in one CreateDirectory/mkdir call, and so
+       failed whenever more than one level was missing - e.g. a first save
+       into SavedGames\Training, which crashed the training mission. */
+    {
+        char* slash;
+
+        for (slash = directoryCopy; *slash != '\0'; slash++)
+        {
+            if (*slash == '/')
+            {
+                *slash = '\\';
+            }
+        }
+    }
+#endif
+
     directoryLen = strlen(directoryCopy);
     if (directoryLen == 0)
         return TRUE;
@@ -739,6 +758,31 @@ bool8 fileMakeDirectory(char const* directoryName) {
     {
         *pChar = 0;
 
+#ifdef _WIN32
+        /* Native calls rather than the C runtime's stat()/mkdir(), and the
+           Windows error logged on failure, since that is the only way to
+           learn why a particular machine refuses. ERROR_ALREADY_EXISTS covers
+           a folder appearing between the check and the create. */
+        {
+            DWORD attributes = GetFileAttributesA(directoryCopy);
+
+            if (attributes != INVALID_FILE_ATTRIBUTES)
+            {
+                if (!(attributes & FILE_ATTRIBUTE_DIRECTORY))
+                {
+                    dbgMessagef("fileMakeDirectory: '%s' exists but is not a folder", directoryCopy);
+                    return FALSE;
+                }
+            }
+            else if (!CreateDirectoryA(directoryCopy, NULL)
+                     && GetLastError() != ERROR_ALREADY_EXISTS)
+            {
+                dbgMessagef("fileMakeDirectory: cannot create '%s' (Windows error %lu)",
+                            directoryCopy, (unsigned long)GetLastError());
+                return FALSE;
+            }
+        }
+#else
         /* Check if the directory exists. */
         if (stat(directoryCopy, &fileStat) == 0)
         {
@@ -749,13 +793,10 @@ bool8 fileMakeDirectory(char const* directoryName) {
         else
         {
             /* Attempt to create the directory. */
-#if defined(_MSC_VER) || defined(__MINGW32__)
-            if (mkdir(directoryCopy) == -1)
-#else
             if (mkdir(directoryCopy, 0777) == -1)
-#endif
                 return FALSE;
         }
+#endif
         /* Continue with the next path element. */
 #ifdef _WIN32
         *pChar = '\\';
@@ -1333,6 +1374,15 @@ filehandle fileOpen(char *_fileName, udword flags)
     if (bitTest(flags, FF_AppendMode | FF_WriteMode) &&
         !fileMakeDestinationDirectory(fileName))
     {
+        /* A caller that asked for NULL on failure (SaveGame does) handles it
+           and tells the player; only the rest are fatal. This was fatal
+           unconditionally, so a save folder Windows refused to create took
+           the whole game down from a tutorial auto-save. */
+        if (bitTest(flags, FF_ReturnNULLOnFail))
+        {
+            dbgMessagef("fileOpen: unable to create destination directory for file %s", fileName);
+            return 0;
+        }
         dbgFatalf(
             DBG_Loc,
             "fileOpen: unable to create destination directory for file %s",

@@ -2,9 +2,21 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.7.1"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.7.2"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.7.2 — save crash fix
+- Fixed a crash a few seconds into the game: the training mission's first
+  auto-save couldn't create the `SavedGames\Training` folder on Windows, and
+  the error handling crashed the game. The folder-creation code split paths on
+  backslashes, but the path had already been rebuilt with forward slashes, so
+  it tried to create several missing folders in one step, which Windows
+  refuses. Saves now create every missing folder level.
+- A save that still can't be written no longer crashes the game; it is logged
+  and the game reports the failed save instead.
+- Folder creation on Windows uses native Windows calls and logs the Windows
+  error code if it fails.
 
 ## 0.7.1 — diagnostics
 - Everything the game reports is written to `homeworld-log.txt` next to the
