@@ -2,9 +2,15 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.10"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.10.1"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.10.1 — friend or foe
+- A faint ring around every ship in view, facing you: **green** for yours,
+  **yellow** for allies, **red** for enemies. It brightens on the ship your
+  laser is on. Hidden in the sensor view (which has its own colours) and
+  never shown around a cloaked enemy.
 
 ## 0.10 — getting around and moving, Homeworld-style
 From the second headset test. Design agreed in the navigation spec.

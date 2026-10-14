@@ -3686,6 +3686,76 @@ void vrWorldDrawOverlays(void)
     glDisable(GL_TEXTURE_2D);
     glDisable(GL_FOG);
 
+    /* PC VR 0.10.1: friend-or-foe halos. A faint ring around every ship in
+       view, facing the eye - green for yours, yellow for allies, red for
+       enemies - brighter on the ship a beam is on. Sized to the hull (the
+       same radius picking uses) so it reads as an outline. Not in the sensor
+       view, which has its own colour code, and never around an enemy the
+       player cannot see (cloaked). */
+    if (!vrw.sensorsOverlay && universe.curPlayerPtr != NULL)
+    {
+        real32 const* vm = (real32 const*)&rndCameraMatrix;
+        vector camRight, camUp;
+        Node* node;
+
+        camRight.x = vm[0]; camRight.y = vm[4]; camRight.z = vm[8];
+        camUp.x    = vm[1]; camUp.y    = vm[5]; camUp.z    = vm[9];
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        for (node = universe.RenderList.head; node != NULL; node = node->next)
+        {
+            SpaceObjRotImpTarg* obj = (SpaceObjRotImpTarg*)listGetStructOfNode(node);
+            Ship* ship;
+            bool32 hovered;
+            ubyte r, g, b, a;
+            real32 radius;
+            sdword seg;
+
+            if (obj->objtype != OBJ_ShipType || (obj->flags & SOF_Dead))
+            {
+                continue;
+            }
+            ship = (Ship*)obj;
+            if (ship->shiptype == Drone)
+            {
+                continue;
+            }
+            if (ship->playerowner == universe.curPlayerPtr)
+            {
+                r = 90; g = 255; b = 120;
+            }
+            else if (allianceIsShipAlly(ship, universe.curPlayerPtr))
+            {
+                r = 240; g = 220; b = 70;
+            }
+            else
+            {
+                if (obj->flags & SOF_Cloaked)
+                {
+                    continue;
+                }
+                r = 255; g = 70; b = 60;
+            }
+            hovered = (vrw.ray[0].valid && vrw.ray[0].hover == obj)
+                   || (vrw.ray[1].valid && vrw.ray[1].hover == obj);
+            a = hovered ? 200 : 90;
+            radius = vrwHullRadius(obj) * 1.15f;
+            glColor4ub(r, g, b, a);
+            glBegin(GL_LINE_LOOP);
+            for (seg = 0; seg < 24; seg++)
+            {
+                real32 ang = (real32)seg * (2.0f * PI) / 24.0f;
+                real32 ca = (real32)cos((double)ang) * radius;
+                real32 sa = (real32)sin((double)ang) * radius;
+
+                glVertex3f(obj->collInfo.collPosition.x + camRight.x * ca + camUp.x * sa,
+                           obj->collInfo.collPosition.y + camRight.y * ca + camUp.y * sa,
+                           obj->collInfo.collPosition.z + camRight.z * ca + camUp.z * sa);
+            }
+            glEnd();
+        }
+    }
+
     /* Sensor representation, drawn into the world the player is standing in
        rather than onto a panel. Same blobs the map draws, same visibility
        test, same primitive - only the camera differs, and here it is the
