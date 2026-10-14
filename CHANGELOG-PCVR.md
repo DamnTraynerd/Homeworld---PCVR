@@ -2,9 +2,23 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.9"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.9.1"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.9.1 — Steam Frame d-pad
+- The game now uses the Steam Frame controllers' own layout when SteamVR
+  offers it, instead of having them pretend to be Quest controllers. On the
+  left controller's d-pad:
+  - **up**: pause / resume;
+  - **down**: undo;
+  - **left** (hold): add to the selection;
+  - **right**, or the View button: game menu.
+- With pause on the d-pad, a left stick click goes back to focusing on the
+  selection and bringing the battle back in front of you straight away (no
+  need to hold it).
+- On other controllers nothing changes: pause stays on a left stick tap.
+- The log says which is in use: "VR: pause is on d-pad up".
 
 ## 0.9 — ship list, pause, turning the battle
 - **Ship list in your left hand.** While ships are selected, a small panel
