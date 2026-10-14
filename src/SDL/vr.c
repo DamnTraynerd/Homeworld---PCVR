@@ -5681,8 +5681,9 @@ static void vrUpdateInput(XrTime time)
                        dock, harvest, salvage or attack, as Homeworld would */
                     vrWorldMoveCancel();
                     issued = vrWorldContextOrder((sdword)hand);
-                    SDL_Log("VR: hand %u move released on an object: order issued=%d",
-                            (unsigned)hand, (int)issued);
+                    SDL_Log("VR: hand %u move released on an object (intent %d): order issued=%d",
+                            (unsigned)hand, (int)vrWorldContextIntent((sdword)hand),
+                            (int)issued);
                 }
                 else if (vrWorldPathPending())
                 {

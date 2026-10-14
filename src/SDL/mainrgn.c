@@ -5445,6 +5445,13 @@ void mrRegionDraw(regionhandle reg)
             GLboolean hadScissor = glIsEnabled(GL_SCISSOR_TEST);
 
             glDisable(GL_SCISSOR_TEST);
+            /* PC VR: with the see-through HUD, a fade to black or a text
+               card must not hang a black screen in front of the battle -
+               clear to transparent and let only the card's text show */
+            if (vrHudTransparent())
+            {
+                glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+            }
             glClear(GL_COLOR_BUFFER_BIT);
             if (hadScissor)
             {
@@ -5723,7 +5730,7 @@ void mrRegionDraw(regionhandle reg)
 
     //draw a big black rectangle to do a fade between the scissor bars
 #define NIS_EXCESSSCISSORMARGIN     7       //!!! Keith fix this
-    if (nisBlackFade != 0.0f)
+    if (nisBlackFade != 0.0f && !hudTransparent)            //VR: not over the see-through HUD
     {                                                       //if there is some sort of NIS fade going down
         sdword y;
         if (nisScissorFade != 0.0f)

@@ -3972,7 +3972,14 @@ DEFINE_TASK(rndRenderTask)
         primErrorMessagePrint();
         rndFrameCount++;                                    //update frame count
         //draw partial scissor window, if applicable
-        if (nisScissorFade != 0.0f || (nisFullyScissored && !rndScissorEnabled))
+        if ((nisScissorFade != 0.0f || (nisFullyScissored && !rndScissorEnabled))
+#ifdef HW_ENABLE_VR
+            /* in the headset the frame is a see-through HUD floating in
+               front of the player: letterbox bars there are two black slabs
+               hanging in space, not a widescreen frame */
+            && !vrHudTransparent()
+#endif
+            )
         {
             rndDrawScissorBars(rndScissorEnabled);
         }

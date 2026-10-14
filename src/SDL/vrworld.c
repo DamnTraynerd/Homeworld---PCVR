@@ -330,9 +330,23 @@ static void vrwMoveRecompute(sdword hand)
     vrw.moveSnapped = FALSE;
     if (!vrw.pathDrawing && ray->hover != NULL && !(ray->hover->flags & SOF_Dead))
     {
-        vrw.moveDestination = ray->hover->collInfo.collPosition;
-        vrw.moveSnapped = TRUE;
-        return;
+        /* Only when the beam is genuinely on the object - through its
+           actual hull, not the aim-assist cone that helps pick small ships.
+           In the playtest build a move aimed past the Mothership kept
+           snapping to it, because its picking sphere is enormous. */
+        vector toObj;
+        real32 along, missSqr, hull;
+
+        vecSub(toObj, ray->hover->collInfo.collPosition, ray->origin);
+        along = vecDotProduct(toObj, ray->dir);
+        missSqr = vecMagnitudeSquared(toObj) - along * along;
+        hull = ray->hover->staticinfo->staticheader.staticCollInfo.collspheresize * 0.8f;
+        if (along > 0.0f && missSqr < hull * hull)
+        {
+            vrw.moveDestination = ray->hover->collInfo.collPosition;
+            vrw.moveSnapped = TRUE;
+            return;
+        }
     }
     /* Where the beam meets the movement plane, as on the desktop's movement
        disc, then lifted by the height the stick has dialled in. A beam

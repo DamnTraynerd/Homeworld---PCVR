@@ -2,9 +2,18 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.10.1"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.10.2"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.10.2 — fixes from testing the first campaign mission
+- Cutscenes no longer hang two black letterbox bars, or a black screen
+  during fades, in front of you: the floating HUD stays see-through and only
+  subtitles and text show on it.
+- A move only snaps to an object when the laser is really on it (through
+  its hull), not merely near it. Aiming a move past the Mothership kept
+  catching the Mothership's huge targeting area and sending the wrong order.
+- Tip: Y / d-pad right (Escape) skips a cutscene, as in Homeworld.
 
 ## 0.10.1 — friend or foe
 - A faint ring around every ship in view, facing you: **green** for yours,
