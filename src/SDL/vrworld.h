@@ -319,6 +319,11 @@ typedef enum
     /* PC VR: cycle the view-distance preset (how far ships are drawn) */
     VRW_CMD_VIEW_DISTANCE,
 
+    /* PC VR: switch between the table and bridge views, and show or hide
+       the floating HUD. Handled by the OpenXR layer. */
+    VRW_CMD_VIEW_MODE,
+    VRW_CMD_HUD,
+
     VRW_CMD_COUNT
 } vrworldcommand;
 

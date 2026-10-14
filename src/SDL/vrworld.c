@@ -668,6 +668,8 @@ bool32 vrWorldCommandEnabled(vrworldcommand cmd, sdword arg)
         case VRW_CMD_GROUP_STORE:
             return selSelected.numShips > 0;
         case VRW_CMD_VIEW_DISTANCE:
+        case VRW_CMD_VIEW_MODE:
+        case VRW_CMD_HUD:
             return TRUE;
         default:
             break;

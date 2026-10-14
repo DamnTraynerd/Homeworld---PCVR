@@ -119,14 +119,14 @@
 #define VR_WHEEL_SLOTS       8
 #define VR_WHEEL_WIN_W       300    /* layout size, logical UI pixels */
 #define VR_WHEEL_WIN_H       300
-#define VR_WHEEL_WIDTH       0.26f  /* physical width, metres */
+#define VR_WHEEL_WIDTH       0.30f  /* physical width, metres */
 #define VR_WHEEL_DEADZONE    0.45f  /* stick past this picks a wedge */
 #define VR_WHEEL_HOLD_NS     260000000LL  /* dwell before a submenu opens */
 #define VR_WHEEL_REPEAT_FIRST_NS 200000000LL /* pause before a held wedge repeats */
 #define VR_WHEEL_REPEAT_NS   110000000LL  /* interval once it is repeating */
 
 #define VR_CARD_CONTROLS_WIN_W   330    /* layout size, logical UI pixels */
-#define VR_CARD_CONTROLS_WIN_H   580    /* the attack section costs four rows */
+#define VR_CARD_CONTROLS_WIN_H   380    /* 30 rows at 12px, with margins */
 #define VR_CARD_CONTROLS_WIDTH   0.24f  /* physical width, metres */
 #define VR_CARD_STATUS_WIN_W     340    /* wider: objectives are sentences */
 #define VR_CARD_STATUS_WIN_H     320
@@ -161,17 +161,38 @@
 
 /* How many game-world units one real-world metre of head movement is
    worth. Homeworld ships are hundreds of units long; at 1000 the fleet
-   reads as a room-sized hologram. Adjustable at runtime - see
-   vrWorldScaleStep - which is what turns the battle between a tabletop model
-   and something you stand inside. */
+   reads as a room-sized hologram. Used for the menus; in-game the scale
+   follows from the view placement - see vrViewAnchor. */
 #define VR_WORLD_SCALE 1000.0f
 #define VR_WORLD_SCALE_MIN 250.0f
 #define VR_WORLD_SCALE_MAX 8000.0f
 #define VR_WORLD_SCALE_STEP 1.25f
 
+/* In-game view presets. TABLE puts the battle on a tabletop about waist
+   height in front of the player; BRIDGE puts it a few metres out at about
+   chest height and several times larger, to stand among the ships. */
+#define VR_VIEW_TABLE   0
+#define VR_VIEW_BRIDGE  1
+#define VR_TABLE_AHEAD  0.55f   /* metres in front of the eyes */
+#define VR_TABLE_BELOW  0.50f   /* metres below the eyes */
+#define VR_TABLE_DIST   0.75f   /* view distance: the battle's size */
+#define VR_BRIDGE_AHEAD 2.5f
+#define VR_BRIDGE_BELOW 0.25f
+#define VR_BRIDGE_DIST  2.5f
+#define VR_VIEW_DIST_MIN 0.08f
+#define VR_VIEW_DIST_MAX 40.0f
+#define VR_TABLE_RIM_RADIUS 0.45f
+
+/* Floating in-game HUD: the game's 2D interface (training text and its Next
+   button, notices, the taskbar, menus) on a see-through panel in front of
+   the player. Same size and distance the managers have always used. */
+#define VR_HUD_DISTANCE 1.80f
+#define VR_HUD_WIDTH    2.20f
+
 extern SDL_Window *sdlwindow;
 
 #include "Camera.h"
+#include "FEFlow.h"
 #include "font.h"
 #include "FontReg.h"
 #include "Globals.h"
@@ -352,6 +373,46 @@ typedef struct {
                                        presentation concern - it moves the
                                        hologram around the player, not the
                                        game camera through the world. */
+    /* In-game placement (PC VR 0.8). The point the game camera looks at is
+       pinned to viewPos in the room, the battle is kept level with the
+       floor, and viewDist sets its size: the game's view is reproduced as
+       if seen from viewDist metres away. See vrViewAnchor. */
+    sdword       viewMode;          /* VR_VIEW_TABLE / VR_VIEW_BRIDGE */
+    bool32       viewPlaced;
+    XrVector3f   viewPos;           /* LOCAL metres */
+    real32       viewYaw;           /* radians about +Y */
+    real32       viewDist;          /* metres; bigger = bigger battle */
+    real32       viewDistBeforeSensors;
+    bool32       viewLogPending;
+    /* grabbing the world with the grips */
+    sdword       grabHands;         /* bit per hand currently grabbing */
+    XrVector3f   grabHand0[VR_HAND_COUNT];
+    XrVector3f   grabViewPos0;
+    real32       grabViewYaw0;
+    real32       grabViewDist0;
+    XrPosef      handPose[VR_HAND_COUNT];   /* grip (or aim) pose, LOCAL */
+    bool32       handPoseValid[VR_HAND_COUNT];
+    bool32       handTrigger[VR_HAND_COUNT];
+    bool32       handGrip[VR_HAND_COUNT];
+    XrPosef      eyePose[VR_EYE_COUNT];
+    XrPosef      frameAnchor;       /* anchor pose in use this frame */
+    XrSpace      stageSpace;        /* floor reference, when the runtime has one */
+    real32       floorY;
+    bool32       floorValid;
+    /* floating HUD panel (in-game 2D UI) */
+    bool32       hudPlaced;
+    bool32       hudFollowing;
+    bool32       hudLoggedSeeThrough;
+    /* point-and-click wheel */
+    XrTime       wheelOpenedAt;
+    bool32       wheelSticky;       /* opened by a tap: stays up until closed */
+    sdword       wheelPointSlot;    /* wedge under the right ray, -1 none, -2 hub */
+    bool32       wheelPointHit;
+    XrTime       wheelPointRepeatAt;
+    sdword       prevFlickDir;      /* right-stick fleet cycle edge state */
+    bool32       prevModifier;      /* left X held: add-to-selection (Shift) */
+    bool32       wheelPrevHeld;
+    bool32       wheelPlaced;
     rawGlGetIntegerv_t          rawGetIntegerv;
     rawGlGetError_t             rawGetError;
     rawGlGenFramebuffers_t      rawGenFramebuffers;
@@ -1082,6 +1143,94 @@ static bool32 vrCreateActions(void)
     }
 #endif
 
+#ifndef HW_VR_GL4ES
+    /* Older and simpler controllers. Without ABXY buttons the trackpad or
+       stick click stands in for A (order) and the menu button for B/Y. The
+       runtime picks whichever profile matches the controllers in use, and
+       logs which one it picked (see vrLogInteractionProfiles). */
+    {
+        struct vrprofilebinding { XrAction* action; char const* path; };
+        static struct vrprofilebinding const vive[] = {
+            { &vr.aimAction,        "/user/hand/left/input/aim/pose" },
+            { &vr.aimAction,        "/user/hand/right/input/aim/pose" },
+            { &vr.selectAction,     "/user/hand/left/input/trigger/value" },
+            { &vr.selectAction,     "/user/hand/right/input/trigger/value" },
+            { &vr.contextAction,    "/user/hand/left/input/trackpad/click" },
+            { &vr.contextAction,    "/user/hand/right/input/trackpad/click" },
+            { &vr.backAction,       "/user/hand/left/input/menu/click" },
+            { &vr.backAction,       "/user/hand/right/input/menu/click" },
+            { &vr.stickAction,      "/user/hand/left/input/trackpad" },
+            { &vr.stickAction,      "/user/hand/right/input/trackpad" },
+            { &vr.gripAction,       "/user/hand/left/input/squeeze/click" },
+            { &vr.gripAction,       "/user/hand/right/input/squeeze/click" },
+            { &vr.gripPoseAction,   "/user/hand/left/input/grip/pose" },
+            { &vr.gripPoseAction,   "/user/hand/right/input/grip/pose" },
+            { &vr.hapticAction,     "/user/hand/left/output/haptic" },
+            { &vr.hapticAction,     "/user/hand/right/output/haptic" },
+        };
+        static struct vrprofilebinding const wmr[] = {
+            { &vr.aimAction,        "/user/hand/left/input/aim/pose" },
+            { &vr.aimAction,        "/user/hand/right/input/aim/pose" },
+            { &vr.selectAction,     "/user/hand/left/input/trigger/value" },
+            { &vr.selectAction,     "/user/hand/right/input/trigger/value" },
+            { &vr.contextAction,    "/user/hand/left/input/trackpad/click" },
+            { &vr.contextAction,    "/user/hand/right/input/trackpad/click" },
+            { &vr.backAction,       "/user/hand/left/input/menu/click" },
+            { &vr.backAction,       "/user/hand/right/input/menu/click" },
+            { &vr.stickAction,      "/user/hand/left/input/thumbstick" },
+            { &vr.stickAction,      "/user/hand/right/input/thumbstick" },
+            { &vr.stickClickAction, "/user/hand/left/input/thumbstick/click" },
+            { &vr.stickClickAction, "/user/hand/right/input/thumbstick/click" },
+            { &vr.gripAction,       "/user/hand/left/input/squeeze/click" },
+            { &vr.gripAction,       "/user/hand/right/input/squeeze/click" },
+            { &vr.gripPoseAction,   "/user/hand/left/input/grip/pose" },
+            { &vr.gripPoseAction,   "/user/hand/right/input/grip/pose" },
+            { &vr.hapticAction,     "/user/hand/left/output/haptic" },
+            { &vr.hapticAction,     "/user/hand/right/output/haptic" },
+        };
+        static struct vrprofilebinding const simple[] = {
+            { &vr.aimAction,        "/user/hand/left/input/aim/pose" },
+            { &vr.aimAction,        "/user/hand/right/input/aim/pose" },
+            { &vr.selectAction,     "/user/hand/left/input/select/click" },
+            { &vr.selectAction,     "/user/hand/right/input/select/click" },
+            { &vr.backAction,       "/user/hand/left/input/menu/click" },
+            { &vr.backAction,       "/user/hand/right/input/menu/click" },
+            { &vr.gripPoseAction,   "/user/hand/left/input/grip/pose" },
+            { &vr.gripPoseAction,   "/user/hand/right/input/grip/pose" },
+            { &vr.hapticAction,     "/user/hand/left/output/haptic" },
+            { &vr.hapticAction,     "/user/hand/right/output/haptic" },
+        };
+        struct { char const* profile; struct vrprofilebinding const* list; uword count; } extra[] = {
+            { "/interaction_profiles/htc/vive_controller", vive,
+              (uword)(sizeof(vive) / sizeof(vive[0])) },
+            { "/interaction_profiles/microsoft/motion_controller", wmr,
+              (uword)(sizeof(wmr) / sizeof(wmr[0])) },
+            { "/interaction_profiles/khr/simple_controller", simple,
+              (uword)(sizeof(simple) / sizeof(simple[0])) },
+        };
+        uword e, j;
+
+        for (e = 0; e < sizeof(extra) / sizeof(extra[0]); e++)
+        {
+            XrActionSuggestedBinding list[32];
+
+            for (j = 0; j < extra[e].count; j++)
+            {
+                list[j].action = *extra[e].list[j].action;
+                xrStringToPath(vr.instance, extra[e].list[j].path, &list[j].binding);
+            }
+            xrStringToPath(vr.instance, extra[e].profile, &profilePath);
+            suggested.interactionProfile = profilePath;
+            suggested.countSuggestedBindings = extra[e].count;
+            suggested.suggestedBindings = list;
+            if (XR_FAILED(xrSuggestInteractionProfileBindings(vr.instance, &suggested)))
+            {
+                SDL_Log("VR: bindings for %s rejected", extra[e].profile);
+            }
+        }
+    }
+#endif
+
     memset(&attachInfo, 0, sizeof(attachInfo));
     attachInfo.type = XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO;
     attachInfo.countActionSets = 1;
@@ -1129,6 +1278,25 @@ static void vrQuatUnrotate(XrQuaternionf q, XrVector3f v, XrVector3f* out)
 {
     XrQuaternionf conj = {-q.x, -q.y, -q.z, q.w};
     vrQuatRotate(conj, v, out);
+}
+
+static void vrQuatMul(XrQuaternionf a, XrQuaternionf b, XrQuaternionf* out)
+{
+    out->w = a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z;
+    out->x = a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y;
+    out->y = a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x;
+    out->z = a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w;
+}
+
+static XrQuaternionf vrYawQuat(real32 yaw)
+{
+    XrQuaternionf q;
+
+    q.x = 0.0f;
+    q.y = sinf(yaw * 0.5f);
+    q.z = 0.0f;
+    q.w = cosf(yaw * 0.5f);
+    return q;
 }
 
 /* Lazy-follow screen: stable in space while being read/clicked, and glides
@@ -1221,7 +1389,178 @@ static void vrLookOrientation(XrVector3f f, XrQuaternionf* out)
    The head-relative panel they used to get was 2.2m seen from about 2m, so
    ~58 degrees across; 46cm at the wrist's ~45cm subtends about the same, so
    the type stays the size it was and only the anchor changes. */
-#define VR_WRIST_MANAGER_WIDTH 0.46f
+
+/*-----------------------------------------------------------------------------
+    Scripted controller input, for testing without a headset. Off unless the
+    HW_VR_TEST_INPUT environment variable names a text file; that file is
+    re-read every frame and replaces both controllers. One command per line:
+        pos   L|R x y z          hand position, metres (LOCAL space)
+        aim   L|R yaw pitch      pointing direction, degrees (+yaw = left)
+        btn   L|R select|context|back|grip|stickclick 0|1
+        stick L|R x y
+----------------------------------------------------------------------------*/
+typedef struct {
+    bool32 active;
+    char   path[512];
+    XrPosef pose[VR_HAND_COUNT];
+    bool32 button[VR_HAND_COUNT][5];
+    real32 stick[VR_HAND_COUNT][2];
+} vrtestinput;
+
+static vrtestinput vrTest;
+
+static void vrTestInputInit(void)
+{
+    char const* path = getenv("HW_VR_TEST_INPUT");
+    uword hand;
+
+    memset(&vrTest, 0, sizeof(vrTest));
+    if (path == NULL || path[0] == '\0')
+    {
+        return;
+    }
+    vrTest.active = TRUE;
+    strncpy(vrTest.path, path, sizeof(vrTest.path) - 1);
+    for (hand = 0; hand < VR_HAND_COUNT; hand++)
+    {
+        vrTest.pose[hand].orientation.w = 1.0f;
+        vrTest.pose[hand].position.x = hand == VR_HAND_LEFT ? -0.2f : 0.2f;
+        vrTest.pose[hand].position.y = -0.3f;
+        vrTest.pose[hand].position.z = -0.3f;
+    }
+    SDL_Log("VR: scripted test input from %s", vrTest.path);
+}
+
+static void vrTestInputRead(void)
+{
+    FILE* file;
+    char line[256];
+
+    if (!vrTest.active || (file = fopen(vrTest.path, "r")) == NULL)
+    {
+        return;
+    }
+    while (fgets(line, sizeof(line), file) != NULL)
+    {
+        char cmd[16], which[16], name[16];
+        float a = 0.0f, b = 0.0f, c = 0.0f;
+        uword hand;
+
+        if (sscanf(line, "%15s %15s", cmd, which) < 2)
+        {
+            continue;
+        }
+        hand = (which[0] == 'L' || which[0] == 'l') ? VR_HAND_LEFT : VR_HAND_RIGHT;
+        if (strcmp(cmd, "pos") == 0 && sscanf(line, "%*s %*s %f %f %f", &a, &b, &c) == 3)
+        {
+            vrTest.pose[hand].position.x = a;
+            vrTest.pose[hand].position.y = b;
+            vrTest.pose[hand].position.z = c;
+        }
+        else if (strcmp(cmd, "aim") == 0 && sscanf(line, "%*s %*s %f %f", &a, &b) == 2)
+        {
+            XrQuaternionf yawQ = vrYawQuat(a * 0.0174533f), pitchQ;
+
+            pitchQ.x = sinf(b * 0.0174533f * 0.5f);
+            pitchQ.y = 0.0f;
+            pitchQ.z = 0.0f;
+            pitchQ.w = cosf(b * 0.0174533f * 0.5f);
+            vrQuatMul(yawQ, pitchQ, &vrTest.pose[hand].orientation);
+        }
+        else if (strcmp(cmd, "btn") == 0 && sscanf(line, "%*s %*s %15s %f", name, &a) == 2)
+        {
+            static char const* names[5] = {"select", "context", "back", "grip", "stickclick"};
+            uword i;
+
+            for (i = 0; i < 5; i++)
+            {
+                if (strcmp(name, names[i]) == 0)
+                {
+                    vrTest.button[hand][i] = a != 0.0f;
+                }
+            }
+        }
+        else if (strcmp(cmd, "stick") == 0 && sscanf(line, "%*s %*s %f %f", &a, &b) == 2)
+        {
+            vrTest.stick[hand][0] = a;
+            vrTest.stick[hand][1] = b;
+        }
+    }
+    fclose(file);
+}
+
+/* Test aid: when the file named by HW_VR_TEST_DUMP exists, the next frame
+   of the UI quad is written next to it as a PPM, and the trigger removed. */
+static void vrTestDumpFrame(void)
+{
+    char const* trigger = getenv("HW_VR_TEST_DUMP");
+    char out[600];
+    FILE* file;
+    unsigned char* pixels;
+    sdword y;
+
+    if (!vrTest.active || trigger == NULL || (file = fopen(trigger, "r")) == NULL)
+    {
+        return;
+    }
+    fclose(file);
+    remove(trigger);
+    pixels = (unsigned char*)malloc((size_t)vr.width * vr.height * 4);
+    if (pixels == NULL)
+    {
+        return;
+    }
+    vr.rawBindFramebuffer(VR_GL_READ_FRAMEBUFFER, 0);
+    glReadPixels(0, 0, vr.width, vr.height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    snprintf(out, sizeof(out), "%s.ppm", trigger);
+    if ((file = fopen(out, "wb")) != NULL)
+    {
+        fprintf(file, "P6\n%d %d\n255\n", (int)vr.width, (int)vr.height);
+        for (y = vr.height - 1; y >= 0; y--)
+        {
+            sdword x;
+
+            for (x = 0; x < vr.width; x++)
+            {
+                unsigned char const* p = pixels + ((size_t)y * vr.width + x) * 4;
+                /* show see-through areas as grey so they are visible */
+                unsigned char a = p[3];
+                unsigned char rgb[3];
+
+                rgb[0] = (unsigned char)((p[0] * a + 96 * (255 - a)) / 255);
+                rgb[1] = (unsigned char)((p[1] * a + 96 * (255 - a)) / 255);
+                rgb[2] = (unsigned char)((p[2] * a + 96 * (255 - a)) / 255);
+                fwrite(rgb, 1, 3, file);
+            }
+        }
+        fclose(file);
+        SDL_Log("VR: test dump written to %s", out);
+    }
+    free(pixels);
+}
+
+static XrResult vrLocateHandSpace(XrSpace space, XrSpace base, XrTime time,
+                                  XrSpaceLocation* location)
+{
+    uword hand;
+
+    if (vrTest.active)
+    {
+        for (hand = 0; hand < VR_HAND_COUNT; hand++)
+        {
+            if (space == vr.aimSpace[hand] || space == vr.gripSpace[hand])
+            {
+                location->pose = vrTest.pose[hand];
+                location->locationFlags = XR_SPACE_LOCATION_POSITION_VALID_BIT
+                                        | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT
+                                        | XR_SPACE_LOCATION_POSITION_TRACKED_BIT
+                                        | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
+                return XR_SUCCESS;
+            }
+        }
+    }
+    return xrLocateSpace(space, base, time, location);
+}
 
 /* Watch-face pose for a hand: a panel riding just above the controller,
    tilted so it faces the user when the arm is raised naturally. Both the
@@ -1236,7 +1575,7 @@ static bool32 vrWristPose(uword hand, XrTime displayTime, XrPosef* out)
     memset(&grip, 0, sizeof(grip));
     grip.type = XR_TYPE_SPACE_LOCATION;
     /* the aim pose is used (grip pose returns no tracking on this runtime) */
-    if (XR_FAILED(xrLocateSpace(vr.aimSpace[hand], vr.space, displayTime, &grip))
+    if (XR_FAILED(vrLocateHandSpace(vr.aimSpace[hand], vr.space, displayTime, &grip))
         || !(grip.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)
         || !(grip.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))
     {
@@ -1261,21 +1600,6 @@ static bool32 vrWristPose(uword hand, XrTime displayTime, XrPosef* out)
     out->orientation.x = q.w * tilt.x + q.x * tilt.w + q.y * tilt.z - q.z * tilt.y;
     out->orientation.y = q.w * tilt.y - q.x * tilt.z + q.y * tilt.w + q.z * tilt.x;
     out->orientation.z = q.w * tilt.z + q.x * tilt.y - q.y * tilt.x + q.z * tilt.w;
-    return TRUE;
-}
-
-/* In-game the screen becomes a small panel riding the left wrist */
-static bool32 vrUpdateWristPanel(XrTime displayTime, real32 width)
-{
-    XrPosef pose;
-
-    if (!vrWristPose(VR_HAND_LEFT, displayTime, &pose))
-    {
-        return FALSE;
-    }
-    vr.quadPose = pose;
-    vr.quadWidth = width;
-    vr.quadPlaced = TRUE;
     return TRUE;
 }
 
@@ -1531,37 +1855,287 @@ static bool32 vrUpdateManagerPanel(XrTime displayTime)
     return TRUE;
 }
 
-/* Re-place the hologram in front of the player, here and now.
-   vr.anchorPose is only ever assigned outside gameplay, so in-game the battle
-   stays anchored to wherever the head happened to be on the main menu - which
-   for a standing player means it can end up at the wrong height, or behind
-   them, with no way back. This shifts vr.worldOffset (already composed into
-   both the eye anchor and vrWorldFrameBegin) so the anchor lands at the
-   current head position, keeping the anchor's own heading. */
-static void vrRecentreHologram(XrTime displayTime)
+/*-----------------------------------------------------------------------------
+    In-game view placement (PC VR 0.8)
+
+    The game camera looks at a point (its focus) from some distance d. That
+    point is pinned to vr.viewPos in the room, and the battle is drawn as the
+    game camera sees it, but as if from vr.viewDist metres away - so one
+    game unit is d / viewDist metres' worth, and viewDist is in effect the
+    battle's size. The camera's tilt is taken back out, so the battle's plane
+    stays level with the floor however the game camera looks down at it:
+    orbiting the game camera turns the battle about the pinned point like a
+    turntable, and zooming the game camera grows or shrinks it about that
+    point. Everything the old head anchor did still happens - the transform
+    is just a different anchor pose and scale - so rays, the eye renders and
+    every world verb are unchanged.
+----------------------------------------------------------------------------*/
+
+static void vrHapticPulse(uword hand, real32 amplitude, XrDuration duration);
+
+static real32 vrHeadYaw(XrPosef head)
+{
+    return atan2f(2.0f * (head.orientation.w * head.orientation.y
+                        + head.orientation.x * head.orientation.z),
+                  1.0f - 2.0f * (head.orientation.y * head.orientation.y
+                               + head.orientation.x * head.orientation.x));
+}
+
+static bool32 vrLocateHead(XrTime time, XrPosef* out)
 {
     XrSpaceLocation head;
-    XrPosef wanted;
 
     memset(&head, 0, sizeof(head));
     head.type = XR_TYPE_SPACE_LOCATION;
-    if (XR_FAILED(xrLocateSpace(vr.viewSpace, vr.space, displayTime, &head))
+    if (XR_FAILED(xrLocateSpace(vr.viewSpace, vr.space, time, &head))
         || !(head.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)
         || !(head.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))
     {
-        SDL_Log("VR: recentre skipped, head not located (flags 0x%x)",
-                (unsigned)head.locationFlags);
+        return FALSE;
+    }
+    *out = head.pose;
+    return TRUE;
+}
+
+static char const* vrViewModeName(sdword mode)
+{
+    return mode == VR_VIEW_BRIDGE ? "bridge" : "table";
+}
+
+/* Put the battle in front of the player for a view mode. resetSize puts its
+   size back to the mode's default too; otherwise the player's own sizing is
+   kept and only the position follows them. */
+static void vrViewPlace(XrTime time, sdword mode, bool32 resetSize)
+{
+    XrPosef head;
+    real32 ahead, below, yaw;
+
+    if (!vrLocateHead(time, &head))
+    {
+        SDL_Log("VR: view placement skipped, head not located");
         return;
     }
-    vrAnchorFromHead(head.pose, &wanted);
-    vr.worldOffset.x = wanted.position.x - vr.anchorPose.position.x;
-    vr.worldOffset.y = wanted.position.y - vr.anchorPose.position.y;
-    vr.worldOffset.z = wanted.position.z - vr.anchorPose.position.z;
-    /* adopt the current heading too, so the fleet faces the way you do */
-    vr.anchorPose.orientation = wanted.orientation;
-    SDL_Log("VR: hologram recentred, offset=(%.2f %.2f %.2f) yaw q=(%.3f %.3f)",
-            vr.worldOffset.x, vr.worldOffset.y, vr.worldOffset.z,
-            vr.anchorPose.orientation.y, vr.anchorPose.orientation.w);
+    ahead = (mode == VR_VIEW_BRIDGE) ? VR_BRIDGE_AHEAD : VR_TABLE_AHEAD;
+    below = (mode == VR_VIEW_BRIDGE) ? VR_BRIDGE_BELOW : VR_TABLE_BELOW;
+    yaw = vrHeadYaw(head);
+    vr.viewMode = mode;
+    vr.viewYaw = yaw;
+    /* forward of a pure yaw is (-sin, 0, -cos) */
+    vr.viewPos.x = head.position.x - sinf(yaw) * ahead;
+    vr.viewPos.y = head.position.y - below;
+    vr.viewPos.z = head.position.z - cosf(yaw) * ahead;
+    if (resetSize || !vr.viewPlaced || !(vr.viewDist > 0.0f))
+    {
+        vr.viewDist = (mode == VR_VIEW_BRIDGE) ? VR_BRIDGE_DIST : VR_TABLE_DIST;
+    }
+    vr.viewPlaced = TRUE;
+    vr.viewLogPending = TRUE;
+    vr.grabHands = 0;
+    SDL_Log("VR: %s view placed at (%.2f %.2f %.2f), head (%.2f %.2f %.2f), "
+            "yaw %.1f deg, size %.2f", vrViewModeName(mode),
+            vr.viewPos.x, vr.viewPos.y, vr.viewPos.z,
+            head.position.x, head.position.y, head.position.z,
+            yaw * 57.29578f, vr.viewDist);
+}
+
+/* This frame's anchor pose and scale for the game world. Falls back to the
+   old head anchor before a view has been placed or without a usable game
+   camera, and says so by returning FALSE. */
+static bool32 vrViewAnchor(XrPosef* out, real32* scaleOut)
+{
+    Camera const* cam = mrCamera;
+    real32 fx, fy, fz, d, horizontal, decl;
+    XrQuaternionf yawQ, pitchQ, q;
+    XrVector3f back, offset;
+
+    if (vr.viewPlaced && cam != NULL && gameIsRunning)
+    {
+        fx = cam->lookatpoint.x - cam->eyeposition.x;
+        fy = cam->lookatpoint.y - cam->eyeposition.y;
+        fz = cam->lookatpoint.z - cam->eyeposition.z;
+        d = sqrtf(fx * fx + fy * fy + fz * fz);
+        if (d > 1.0f && vrFinite(d) && vr.viewDist > 0.0f)
+        {
+            horizontal = sqrtf(fx * fx + fy * fy);
+            decl = atan2f(-fz, horizontal);         /* +ve looking down; game is Z-up */
+            yawQ = vrYawQuat(vr.viewYaw);
+            pitchQ.x = sinf(-decl * 0.5f);
+            pitchQ.y = 0.0f;
+            pitchQ.z = 0.0f;
+            pitchQ.w = cosf(-decl * 0.5f);
+            vrQuatMul(yawQ, pitchQ, &q);
+            back.x = 0.0f;
+            back.y = 0.0f;
+            back.z = vr.viewDist;
+            vrQuatRotate(q, back, &offset);
+            out->orientation = q;
+            out->position.x = vr.viewPos.x + offset.x;
+            out->position.y = vr.viewPos.y + offset.y;
+            out->position.z = vr.viewPos.z + offset.z;
+            *scaleOut = d / vr.viewDist;
+            if (vr.frameCount % 600 == 1 || vr.viewLogPending)
+            {
+                vr.viewLogPending = FALSE;
+                SDL_Log("VR: view %s: camera distance %.0f, looking down %.1f deg, "
+                        "%.0f units/m, pinned at (%.2f %.2f %.2f)",
+                        vrViewModeName(vr.viewMode), d, decl * 57.29578f,
+                        *scaleOut, vr.viewPos.x, vr.viewPos.y, vr.viewPos.z);
+            }
+            if (vrPoseSubmittable(out) && vrFinite(*scaleOut) && *scaleOut > 0.0f)
+            {
+                return TRUE;
+            }
+        }
+    }
+    *out = vr.anchorPose;
+    out->position.x += vr.worldOffset.x;
+    out->position.y += vr.worldOffset.y;
+    out->position.z += vr.worldOffset.z;
+    *scaleOut = vr.worldScale;
+    return FALSE;
+}
+
+/* Grow or shrink the battle about its pinned point (the wheel's
+   Bigger / Smaller wedges). */
+static bool32 vrViewSizeStep(real32 factor)
+{
+    real32 wanted = vr.viewDist * factor;
+
+    if (wanted < VR_VIEW_DIST_MIN)
+    {
+        wanted = VR_VIEW_DIST_MIN;
+    }
+    else if (wanted > VR_VIEW_DIST_MAX)
+    {
+        wanted = VR_VIEW_DIST_MAX;
+    }
+    if (!vrFinite(wanted) || wanted == vr.viewDist)
+    {
+        return FALSE;
+    }
+    SDL_Log("VR: battle size %.2f -> %.2f", vr.viewDist, wanted);
+    vr.viewDist = wanted;
+    return TRUE;
+}
+
+/* Grips grab the battle. One hand drags it; two hands move, turn (about the
+   vertical) and resize it, the way you would a physical model. Each change
+   in which hands are holding takes a fresh starting point, so letting go of
+   one hand never makes the battle jump. Returns TRUE while grabbing. */
+static bool32 vrUpdateGrab(bool32 const grip[VR_HAND_COUNT],
+                           real32 const pos[VR_HAND_COUNT][3],
+                           bool32 const tracked[VR_HAND_COUNT], bool32 allowed)
+{
+    sdword hands = 0;
+    uword hand;
+
+    if (allowed && vr.viewPlaced)
+    {
+        for (hand = 0; hand < VR_HAND_COUNT; hand++)
+        {
+            if (grip[hand] && tracked[hand])
+            {
+                hands |= 1 << hand;
+            }
+        }
+    }
+    if (hands != vr.grabHands)
+    {
+        if (hands != 0 && vr.grabHands == 0)
+        {
+            SDL_Log("VR: grab begin (hands 0x%x)", (unsigned)hands);
+        }
+        else if (hands == 0)
+        {
+            vr.viewLogPending = TRUE;
+            SDL_Log("VR: grab end, battle at (%.2f %.2f %.2f) yaw %.1f size %.2f",
+                    vr.viewPos.x, vr.viewPos.y, vr.viewPos.z,
+                    vr.viewYaw * 57.29578f, vr.viewDist);
+        }
+        for (hand = 0; hand < VR_HAND_COUNT; hand++)
+        {
+            if ((hands & (1 << hand)) && !(vr.grabHands & (1 << hand)))
+            {
+                vrHapticPulse(hand, 0.22f, 16000000);       /* took hold */
+            }
+            if (pos != NULL)
+            {
+                vr.grabHand0[hand].x = pos[hand][0];
+                vr.grabHand0[hand].y = pos[hand][1];
+                vr.grabHand0[hand].z = pos[hand][2];
+            }
+        }
+        vr.grabViewPos0 = vr.viewPos;
+        vr.grabViewYaw0 = vr.viewYaw;
+        vr.grabViewDist0 = vr.viewDist;
+        vr.grabHands = hands;
+        return hands != 0;
+    }
+    if (hands == 0)
+    {
+        return FALSE;
+    }
+
+    if (hands == ((1 << VR_HAND_LEFT) | (1 << VR_HAND_RIGHT)))
+    {
+        XrVector3f m0, m, v0, v, rel;
+        real32 d0, d1, ratio, turn, c, s, wanted;
+
+        m0.x = (vr.grabHand0[0].x + vr.grabHand0[1].x) * 0.5f;
+        m0.y = (vr.grabHand0[0].y + vr.grabHand0[1].y) * 0.5f;
+        m0.z = (vr.grabHand0[0].z + vr.grabHand0[1].z) * 0.5f;
+        m.x = (pos[0][0] + pos[1][0]) * 0.5f;
+        m.y = (pos[0][1] + pos[1][1]) * 0.5f;
+        m.z = (pos[0][2] + pos[1][2]) * 0.5f;
+        v0.x = vr.grabHand0[1].x - vr.grabHand0[0].x;
+        v0.y = vr.grabHand0[1].y - vr.grabHand0[0].y;
+        v0.z = vr.grabHand0[1].z - vr.grabHand0[0].z;
+        v.x = pos[1][0] - pos[0][0];
+        v.y = pos[1][1] - pos[0][1];
+        v.z = pos[1][2] - pos[0][2];
+        d0 = sqrtf(v0.x * v0.x + v0.y * v0.y + v0.z * v0.z);
+        d1 = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
+        if (!(d0 > 0.03f) || !(d1 > 0.03f))
+        {
+            return TRUE;                                    /* hands together */
+        }
+        ratio = d1 / d0;
+        wanted = vr.grabViewDist0 * ratio;
+        if (wanted < VR_VIEW_DIST_MIN)
+        {
+            wanted = VR_VIEW_DIST_MIN;
+        }
+        else if (wanted > VR_VIEW_DIST_MAX)
+        {
+            wanted = VR_VIEW_DIST_MAX;
+        }
+        ratio = wanted / vr.grabViewDist0;                  /* as clamped */
+        turn = 0.0f;
+        if (v0.x * v0.x + v0.z * v0.z > 0.0009f && v.x * v.x + v.z * v.z > 0.0009f)
+        {
+            turn = atan2f(v.x, v.z) - atan2f(v0.x, v0.z);
+        }
+        c = cosf(turn);
+        s = sinf(turn);
+        /* the pinned point moves with the hands: about their midpoint,
+           turned and scaled with them */
+        rel.x = (vr.grabViewPos0.x - m0.x) * ratio;
+        rel.y = (vr.grabViewPos0.y - m0.y) * ratio;
+        rel.z = (vr.grabViewPos0.z - m0.z) * ratio;
+        vr.viewPos.x = m.x + rel.x * c + rel.z * s;
+        vr.viewPos.y = m.y + rel.y;
+        vr.viewPos.z = m.z - rel.x * s + rel.z * c;
+        vr.viewYaw = vr.grabViewYaw0 + turn;
+        vr.viewDist = wanted;
+    }
+    else
+    {
+        hand = (hands & (1 << VR_HAND_RIGHT)) ? VR_HAND_RIGHT : VR_HAND_LEFT;
+        vr.viewPos.x = vr.grabViewPos0.x + pos[hand][0] - vr.grabHand0[hand].x;
+        vr.viewPos.y = vr.grabViewPos0.y + pos[hand][1] - vr.grabHand0[hand].y;
+        vr.viewPos.z = vr.grabViewPos0.z + pos[hand][2] - vr.grabHand0[hand].z;
+    }
+    return TRUE;
 }
 
 static void vrManagerPanelReset(void)
@@ -1577,6 +2151,83 @@ static void vrManagerPanelReset(void)
     vr.managerPlaced = FALSE;
     vr.managerPoseValid = FALSE;
     vr.managerFollowing = FALSE;
+}
+
+/* The in-game HUD panel: forms in front of the player at eye level, stays
+   put while it is being read and clicked, and glides back in front if the
+   player turns well away from it. Most of it is see-through - see
+   vrHudTransparent - so it can be big without hiding the battle. */
+static void vrUpdateHudPanel(XrTime displayTime)
+{
+    XrPosef head, pose;
+    XrVector3f gaze = {0.0f, 0.0f, -1.0f}, forward, desired, toPanel;
+    real32 mag, dot;
+
+    vr.quadWidth = VR_HUD_WIDTH;
+    if (!vrLocateHead(displayTime, &head))
+    {
+        return;
+    }
+    vrQuatRotate(head.orientation, gaze, &forward);
+    desired = forward;
+    vrClampPitch(&desired, forward);
+    if (!vr.hudPlaced)
+    {
+        if (vrManagerPoseAlong(head.position, desired, &pose))
+        {
+            vr.quadPose = pose;
+            vr.quadPlaced = TRUE;
+            vr.hudPlaced = TRUE;
+            vr.hudFollowing = FALSE;
+        }
+        return;
+    }
+    toPanel.x = vr.quadPose.position.x - head.position.x;
+    toPanel.y = vr.quadPose.position.y - head.position.y;
+    toPanel.z = vr.quadPose.position.z - head.position.z;
+    mag = sqrtf(toPanel.x * toPanel.x + toPanel.y * toPanel.y
+              + toPanel.z * toPanel.z);
+    if (!(mag > 0.20f) || !vrFinite(mag))
+    {
+        vr.hudPlaced = FALSE;
+        return;
+    }
+    dot = (forward.x * toPanel.x + forward.y * toPanel.y
+         + forward.z * toPanel.z) / mag;
+    if (dot < VR_MANAGER_LOST_COS)
+    {
+        vr.hudFollowing = TRUE;
+    }
+    if (vr.hudFollowing)
+    {
+        if (vrManagerPoseAlong(head.position, desired, &pose))
+        {
+            real32 const alpha = 0.08f;
+
+            vr.quadPose.position.x += (pose.position.x - vr.quadPose.position.x) * alpha;
+            vr.quadPose.position.y += (pose.position.y - vr.quadPose.position.y) * alpha;
+            vr.quadPose.position.z += (pose.position.z - vr.quadPose.position.z) * alpha;
+            vrNlerp(vr.quadPose.orientation, pose.orientation, alpha,
+                    &vr.quadPose.orientation);
+        }
+        if (dot > VR_MANAGER_HOME_COS)
+        {
+            vr.hudFollowing = FALSE;
+        }
+    }
+    else
+    {
+        XrVector3f unit;
+
+        unit.x = toPanel.x / mag;
+        unit.y = toPanel.y / mag;
+        unit.z = toPanel.z / mag;
+        vrLookOrientation(unit, &vr.quadPose.orientation);
+    }
+    if (!vrPoseSubmittable(&vr.quadPose))
+    {
+        vr.hudPlaced = FALSE;
+    }
 }
 
 static void vrUpdateScreenPose(XrTime displayTime)
@@ -1600,13 +2251,13 @@ static void vrUpdateScreenPose(XrTime displayTime)
                     vrWorldManagerName(), (unsigned)vrWorldGameCameraAge());
         }
         vr.managerFrames++;
-        /* Managers ride the wrist alongside the main menu rather than taking
-           over the view. The state machine below is unchanged: input is still
-           modal while one is visible, and the escape hatch still fires if the
-           panel never becomes presentable, which now also covers the left
-           controller losing tracking. */
-        vr.managerPoseValid = vrUpdateWristPanel(displayTime,
-                                                 VR_WRIST_MANAGER_WIDTH);
+        /* PC VR 0.8: managers open on a large panel in front of the player
+           again, aimed toward the ship they concern, rather than on the
+           wrist. The state machine below is unchanged: input is still modal
+           while one is visible, and the escape hatch still fires if the
+           panel never becomes presentable. */
+        vr.managerPoseValid = vrUpdateManagerPanel(displayTime);
+        vr.hudPlaced = FALSE;                   /* HUD re-forms ahead after */
         if (vr.managerPoseValid)
         {
             vr.quadPlaced = TRUE;
@@ -1645,14 +2296,13 @@ static void vrUpdateScreenPose(XrTime displayTime)
     vrManagerPanelReset();
     if (vr.worldInteractive)
     {
-        /* if the controller loses tracking, the panel holds its last wrist
-           pose instead of reverting to the big floating screen */
-        vrUpdateWristPanel(displayTime, VR_WRIST_PANEL_WIDTH);
+        vrUpdateHudPanel(displayTime);
         return;
     }
     else
     {
         vr.quadWidth = VR_SCREEN_WIDTH;
+        vr.hudPlaced = FALSE;                   /* re-form ahead next mission */
     }
 
     memset(&location, 0, sizeof(location));
@@ -1745,7 +2395,7 @@ static bool32 vrPointerFromHand(uword hand, XrTime time, sdword* px, sdword* py,
 
     memset(&location, 0, sizeof(location));
     location.type = XR_TYPE_SPACE_LOCATION;
-    if (XR_FAILED(xrLocateSpace(vr.aimSpace[hand], vr.space, time, &location))
+    if (XR_FAILED(vrLocateHandSpace(vr.aimSpace[hand], vr.space, time, &location))
         || !(location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)
         || !(location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))
     {
@@ -1782,6 +2432,51 @@ static bool32 vrPointerFromHand(uword hand, XrTime time, sdword* px, sdword* py,
     *py = (sdword)(v * (real32)vr.height);
     *hitT = t;                                              //ray clip distance, metres
     return TRUE;
+}
+
+/* TRUE while the in-game HUD panel should be see-through: the game world is
+   up and no full-screen manager owns the panel. mainrgn.c clears the mono
+   view to transparent behind the 2D interface while this holds, and the
+   panel is composited with its alpha. */
+bool32 vrHudTransparent(void)
+{
+    return vr.active && vr.worldInteractive && !vrWorldManagerActive()
+        && !vrWorldSensorsBriefing();
+}
+
+bool32 vrHudCursorHidden(void)
+{
+    return vrHudTransparent() && !vr.pointerValid;
+}
+
+/* Is there interface (rather than see-through space) on the HUD near a
+   game-window pixel? Read straight from the window framebuffer, which at
+   this point holds this frame's interface. A small neighbourhood, so a ray
+   on the gap between two letters still belongs to the text box. */
+static bool32 vrHudOpaqueAt(sdword px, sdword py)
+{
+    unsigned char pixels[7 * 7 * 4];
+    sdword x0 = px - 3, y0 = (vr.height - 1 - py) - 3, i;
+
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x0 > vr.width - 7) x0 = vr.width - 7;
+    if (y0 > vr.height - 7) y0 = vr.height - 7;
+    if (x0 < 0 || y0 < 0)
+    {
+        return TRUE;
+    }
+    vr.rawBindFramebuffer(VR_GL_READ_FRAMEBUFFER, 0);
+    memset(pixels, 0, sizeof(pixels));
+    glReadPixels(x0, y0, 7, 7, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    for (i = 0; i < 7 * 7; i++)
+    {
+        if (pixels[i * 4 + 3] > 40)
+        {
+            return TRUE;
+        }
+    }
+    return FALSE;
 }
 
 static void vrPushMouseButton(ubyte button, bool32 down)
@@ -2072,63 +2767,36 @@ static void vrCardDrawControls(vrcard const* card)
        follows from it. Everything is spelled out: someone reading this has a
        controller in each hand and no patience for abbreviations. */
     static char const* rows[][2] = {
-        {"LEFT HAND  commands",  NULL},
-        {"Hold trigger",         "command wheel"},
-        {"  tilt stick",         "pick an entry"},
-        {"  rest on an entry",   "open submenu"},
-        {"  let go",             "run it"},
-        {"  Menu wedge",         "save, options, quit"},
-        {"Tilt stick",           "orbit the view"},
-        {"Click stick",          "focus + recentre"},
-        {"Hold grip",            "add to selection"},
-        {"X",                    "undo"},
-        {"Y",                    "show/hide panel"},
-        {"",                     NULL},
         {"RIGHT HAND  points",   NULL},
         {"Trigger on a ship",    "select it"},
         {"Trigger twice",        "all of that type"},
-        {"Sweep empty space",    "select a group"},
-        {"Push stick up/down",   "zoom in and out"},
-        {"Click stick",          "sensor view on/off"},
-        {"Grip + stick sideways","step through fleet"},
+        {"Trigger, sweep space", "select a group"},
+        {"Trigger on HUD/wheel", "click it"},
+        {"Trigger on enemy",     "attack (smart order)"},
+        {"Hold A, aim, let go",  "order: move/attack/dock"},
+        {"  stick up/down",      "nearer / further"},
+        {"  trigger + sweep",    "fly a drawn path"},
+        {"B",                    "cancel / back"},
+        {"Stick up/down",        "zoom"},
+        {"Stick flick sideways", "next ship"},
+        {"Click stick",          "sensor view"},
         {"",                     NULL},
-        /* The sensor view is a mode, not a screen, and nothing else on this
-           card is. Without saying so the obvious guess is that it is another
-           panel to be dismissed before playing - when in fact every order
-           still works inside it, which is the whole point of it. */
-        {"SENSOR VIEW",          NULL},
-        {"Right click stick",    "enter and leave"},
-        {"pulls back to",        "the whole battle"},
-        {"blue spheres are",     "what you can see"},
-        {"green, yellow, red",   "yours, ally, enemy"},
-        {"point at a sphere",    "it lights up"},
-        {"every order still works", "in here"},
-        {"Push stick up/down",   "in on your selection"},
-        {"leaving takes you",    "to what you picked"},
+        {"LEFT HAND  commands",  NULL},
+        {"Tap trigger",          "command wheel"},
+        {"  point + trigger",    "pick a wedge"},
+        {"Hold X",               "add to selection"},
+        {"Y",                    "game menu"},
+        {"Stick",                "turn the battle"},
+        {"Click stick",          "focus + bring it back"},
         {"",                     NULL},
-        {"HOLD B TO ATTACK",     NULL},
-        {"aim, then let go",     "attack that ship"},
-        {"Trigger, then sweep",  "attack them all"},
-        {"aimed at anything else","nothing happens"},
-        {"Y",                    "throw it away"},
+        {"BOTH HANDS",           NULL},
+        {"Grip",                 "grab and move it"},
+        {"Both grips",           "turn and resize"},
         {"",                     NULL},
-        {"POINT AND PULL TRIGGER", NULL},
-        {"at an enemy",          "attack it"},
-        {"at an asteroid",       "harvest it"},
-        {"at a derelict",        "salvage it"},
-        {"at a damaged ship",    "repair it"},
-        {"dim ray means",        "not allowed"},
-        {"",                     NULL},
-        {"HOLD A TO AIM FIRST",  NULL},
-        {"over empty space",     "fly there"},
-        {"over an enemy",        "attack"},
-        {"over an asteroid",     "harvest"},
-        {"over your own ship",   "dock with it"},
-        {"Push stick up/down",   "near or far"},
-        {"Trigger, then sweep",  "fly a drawn curve"},
-        {"Trigger on more foes", "attack them all"},
-        {"Let go of A",          "confirm"},
-        {"B or Y",               "throw it away"},
+        {"COMMAND WHEEL",        NULL},
+        {"View mode",            "table / bridge"},
+        {"View page",            "size, HUD, range"},
+        {"Undo, Build, Research","on the wheel"},
     };
     sdword const count = (sdword)(sizeof(rows) / sizeof(rows[0]));
     color const heading = colRGB(120, 230, 255);
@@ -2210,7 +2878,11 @@ typedef struct {
 /* A wedge with both a cmd and a page does the cmd on a flick and opens the
    page on a dwell, so the common case stays a single gesture. */
 static vrwheelpage const vrWheelPage[VR_WHEEL_PAGE_COUNT] = {
+#ifdef HW_VR_GL4ES
     { "COMMAND", 9, {
+#else
+    { "COMMAND", 10, {
+#endif
         { "Formation",  VRW_CMD_NONE,        0, VR_WHEEL_PAGE_FORMATIONS },
         { "Groups",     VRW_CMD_NONE,        0, VR_WHEEL_PAGE_GROUPS },
         { "Tactics",    VRW_CMD_NONE,        0, VR_WHEEL_PAGE_TACTICS },
@@ -2225,6 +2897,10 @@ static vrwheelpage const vrWheelPage[VR_WHEEL_PAGE_COUNT] = {
         /* B used to be Escape; it is the attack button now, so the game's own
            menu needs a home that is always reachable */
         { "Menu",       VRW_CMD_MENU,        0, -1 },
+#ifndef HW_VR_GL4ES
+        /* label is rewritten with the view it switches to */
+        { "View mode",  VRW_CMD_VIEW_MODE,   0, -1 },
+#endif
     }},
     { "FORMATION", 7, {
         { "Delta",      VRW_CMD_FORM_DELTA,  0, -1 },
@@ -2260,18 +2936,19 @@ static vrwheelpage const vrWheelPage[VR_WHEEL_PAGE_COUNT] = {
 #else
     /* PC VR adds the draw-distance preset, appended so the existing wedges
        keep their order */
-    { "VIEW", 8, {
+    { "VIEW", 9, {
 #endif
         { "Mothership", VRW_CMD_MOTHERSHIP, 0, -1, FALSE },
         { "Next focus", VRW_CMD_FOCUS_NEXT, 0, -1, FALSE },
-        { "Closer",     VRW_CMD_SCALE_UP,   0, -1, TRUE },
+        { "Bigger",     VRW_CMD_SCALE_UP,   0, -1, TRUE },
         { "Select all", VRW_CMD_SELECT_ALL, 0, -1, FALSE },
         { "Sensors",    VRW_CMD_SENSORS,    0, -1, FALSE },
-        { "Further",    VRW_CMD_SCALE_DOWN, 0, -1, TRUE },
+        { "Smaller",    VRW_CMD_SCALE_DOWN, 0, -1, TRUE },
         { "Prev focus", VRW_CMD_FOCUS_PREV, 0, -1, FALSE },
 #ifndef HW_VR_GL4ES
         /* label is rewritten with the current setting when drawn */
         { "Range",      VRW_CMD_VIEW_DISTANCE, 0, -1, FALSE },
+        { "HUD",        VRW_CMD_HUD,        0, -1, FALSE },
 #endif
     }},
     /* group labels are rewritten per frame with their ship counts */
@@ -2403,7 +3080,7 @@ static void vrWheelArc(sdword cx, sdword cy, real32 from, real32 to,
 static void vrCardDrawWheel(vrcard const* card)
 {
     vrwheelpage const* page = vrWheelCurrentPage();
-    bool32 storeModifier = vrActionPressedHand(vr.gripAction, VR_HAND_LEFT);
+    bool32 storeModifier = vrActionPressedHand(vr.contextAction, VR_HAND_LEFT);
     color const band     = colRGB(17, 27, 38);
     color const bandEdge = colRGB(38, 66, 86);
     color const spoke    = colRGB(30, 52, 68);
@@ -2486,8 +3163,9 @@ static void vrCardDrawWheel(vrcard const* card)
     }
 
     /* hub: page title, and the group wheel's live recall/store mode */
-    primCircleSolid2(cx, cy, hubR, 28, hubFill);
-    vrWheelArc(cx, cy, 0.0f, 6.2831853f, (real32)hubR, 2, bandEdge);
+    primCircleSolid2(cx, cy, hubR, 28, vr.wheelPointSlot == -2 ? selFill : hubFill);
+    vrWheelArc(cx, cy, 0.0f, 6.2831853f, (real32)hubR, 2,
+               vr.wheelPointSlot == -2 ? selEdge : bandEdge);
     fontShadowSet(FS_SE, shadowC);
     fontPrint(cx - fontWidth((char*)page->title) / 2, cy - lineHeight,
               titleCol, (char*)page->title);
@@ -2529,6 +3207,14 @@ static void vrCardDrawWheel(vrcard const* card)
             sprintf(text, "%s %.0fx", slot->label, (double)vrWorldViewDistance());
             label = text;
         }
+        else if (slot->cmd == VRW_CMD_VIEW_MODE)
+        {
+            label = vr.viewMode == VR_VIEW_TABLE ? "Bridge view" : "Table view";
+        }
+        else if (slot->cmd == VRW_CMD_HUD)
+        {
+            label = vr.panelHidden ? "Show HUD" : "Hide HUD";
+        }
         vrWheelPointAt(cx, cy, angle, labelR, &x, &y);
         c = !enabled ? textOff
                      : (i == vr.wheelSlot ? textSel
@@ -2552,7 +3238,8 @@ static void vrCardDrawWheel(vrcard const* card)
     /* what the buttons do from here */
     {
         char const* back = vr.wheelPage != VR_WHEEL_PAGE_ROOT
-                         ? "B/Y back" : "B/Y close";
+                         ? "point + trigger | centre/B: back"
+                         : "point + trigger | centre/B: close";
 
         fontPrint(cx - fontWidth((char*)back) / 2,
                   card->winHeight - lineHeight - 4, hint, (char*)back);
@@ -2749,21 +3436,11 @@ static void vrUpdateCardPoses(XrTime displayTime)
         return;
     }
 
-    /* controls card: outboard of the left wrist panel, in its own plane */
+    /* controls card: watch face on the left wrist (the wrist panel it used
+       to sit beside is now the floating HUD) */
     if (vrWristPose(VR_HAND_LEFT, displayTime, &pose))
     {
-        XrVector3f right = {1.0f, 0.0f, 0.0f}, offset;
-        real32 shift = (VR_WRIST_PANEL_WIDTH + controls->widthMetres) * 0.5f
-                     + VR_CARD_GAP;
-
-        vrQuatRotate(pose.orientation, right, &offset);
-        controls->pose.orientation = pose.orientation;
-        controls->pose.position.x = pose.position.x
-            + offset.x * shift * VR_CARD_CONTROLS_SIDE;
-        controls->pose.position.y = pose.position.y
-            + offset.y * shift * VR_CARD_CONTROLS_SIDE;
-        controls->pose.position.z = pose.position.z
-            + offset.z * shift * VR_CARD_CONTROLS_SIDE;
+        controls->pose = pose;
         controls->poseValid = vrPoseSubmittable(&controls->pose);
     }
 
@@ -2775,46 +3452,48 @@ static void vrUpdateCardPoses(XrTime displayTime)
     }
 }
 
-/* The wheel takes its position from the left wrist so it feels attached to
-   the commanding hand, but its orientation from the head. A watch-face pose
-   would roll with the wrist, and a radial whose "up" rotates has no stable
-   mapping from stick direction to wedge - which is the whole point of it. */
+/* The wheel opens in front of the player, a little below eye level and at
+   arm's length, facing them, and stays where it opened until it closes.
+   (It used to ride the left wrist, which left the right hand pointing at it
+   edge-on: the right controller sits beside the left one, so its ray met the
+   wrist-mounted wheel at a grazing angle and missed.) Its "up" is the world's,
+   so a stick direction always means the same wedge. */
 static void vrUpdateWheelPose(XrTime displayTime)
 {
     vrcard* wheel = &vr.card[VR_CARD_WHEEL];
-    XrSpaceLocation head;
-    XrPosef wrist;
-    XrVector3f toWheel;
-    real32 mag;
+    XrPosef head;
+    XrVector3f toHead;
+    real32 yaw, mag;
 
-    wheel->poseValid = FALSE;
     if (!vr.wheelOpen)
     {
+        wheel->poseValid = FALSE;
+        vr.wheelPlaced = FALSE;
         return;
     }
-    memset(&head, 0, sizeof(head));
-    head.type = XR_TYPE_SPACE_LOCATION;
-    if (!vrWristPose(VR_HAND_LEFT, displayTime, &wrist)
-        || XR_FAILED(xrLocateSpace(vr.viewSpace, vr.space, displayTime, &head))
-        || !(head.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT))
+    if (vr.wheelPlaced)
     {
         return;
     }
-    wheel->pose.position = wrist.position;
-    toWheel.x = wrist.position.x - head.pose.position.x;
-    toWheel.y = wrist.position.y - head.pose.position.y;
-    toWheel.z = wrist.position.z - head.pose.position.z;
-    mag = sqrtf(toWheel.x * toWheel.x + toWheel.y * toWheel.y
-              + toWheel.z * toWheel.z);
-    if (!(mag > 0.05f) || !vrFinite(mag))
+    if (!vrLocateHead(displayTime, &head))
     {
+        wheel->poseValid = FALSE;
         return;
     }
-    toWheel.x /= mag;
-    toWheel.y /= mag;
-    toWheel.z /= mag;
-    vrLookOrientation(toWheel, &wheel->pose.orientation);
+    yaw = vrHeadYaw(head);
+    wheel->pose.position.x = head.position.x - sinf(yaw) * 0.48f;
+    wheel->pose.position.y = head.position.y - 0.20f;
+    wheel->pose.position.z = head.position.z - cosf(yaw) * 0.48f;
+    toHead.x = wheel->pose.position.x - head.position.x;
+    toHead.y = wheel->pose.position.y - head.position.y;
+    toHead.z = wheel->pose.position.z - head.position.z;
+    mag = sqrtf(toHead.x * toHead.x + toHead.y * toHead.y + toHead.z * toHead.z);
+    toHead.x /= mag;
+    toHead.y /= mag;
+    toHead.z /= mag;
+    vrLookOrientation(toHead, &wheel->pose.orientation);
     wheel->poseValid = vrPoseSubmittable(&wheel->pose);
+    vr.wheelPlaced = wheel->poseValid;
 }
 
 /* Draw, blit and describe one card as a quad layer. Returns FALSE when the
@@ -2866,6 +3545,15 @@ static bool32 vrActionPressedHand(XrAction action, uword hand)
     XrActionStateGetInfo getInfo;
     XrActionStateBoolean state;
 
+    if (vrTest.active)
+    {
+        if (action == vr.selectAction)     return vrTest.button[hand][0];
+        if (action == vr.contextAction)    return vrTest.button[hand][1];
+        if (action == vr.backAction)       return vrTest.button[hand][2];
+        if (action == vr.gripAction)       return vrTest.button[hand][3];
+        if (action == vr.stickClickAction) return vrTest.button[hand][4];
+    }
+
     memset(&getInfo, 0, sizeof(getInfo));
     getInfo.type = XR_TYPE_ACTION_STATE_GET_INFO;
     getInfo.action = action;
@@ -2882,6 +3570,12 @@ static void vrActionStick(uword hand, real32* x, real32* y)
     XrActionStateVector2f state;
 
     *x = *y = 0.0f;
+    if (vrTest.active)
+    {
+        *x = vrTest.stick[hand][0];
+        *y = vrTest.stick[hand][1];
+        return;
+    }
     memset(&getInfo, 0, sizeof(getInfo));
     getInfo.type = XR_TYPE_ACTION_STATE_GET_INFO;
     getInfo.action = vr.stickAction;
@@ -2903,7 +3597,7 @@ static bool32 vrHandAimLocal(uword hand, XrTime time, real32 pos[3], real32 dir[
 
     memset(&location, 0, sizeof(location));
     location.type = XR_TYPE_SPACE_LOCATION;
-    if (XR_FAILED(xrLocateSpace(vr.aimSpace[hand], vr.space, time, &location))
+    if (XR_FAILED(vrLocateHandSpace(vr.aimSpace[hand], vr.space, time, &location))
         || !(location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)
         || !(location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))
     {
@@ -2920,52 +3614,53 @@ static bool32 vrHandAimLocal(uword hand, XrTime time, real32 pos[3], real32 dir[
     return TRUE;
 }
 
-/* Change how many game units a metre is worth, keeping the point the camera
-   is looking at where it already is.
-
-   Scale alone does not change anything's apparent SIZE - angular size is
-   hull/distance, and both are in game units - so what it changes is how far
-   away the fleet physically feels, and with it the stereo depth cue. Raising
-   it pulls the battle onto a tabletop you can lean over; lowering it pushes it
-   out to something you stand inside.
-
-   Naively changing it slides the whole hologram, because the lookat point sits
-   at anchorPos + R_anchor . (0,0,-cameraDistance) / scale. Shifting the anchor
-   by cameraDistance * (1/old - 1/new) along the anchor's forward axis cancels
-   that exactly, so the fleet grows and shrinks about the thing being looked at
-   rather than lurching past the player. */
-static bool32 vrWorldScaleStep(real32 factor)
+/* Where the hands and the floor are this frame, for drawing them. */
+static void vrLocateHands(XrTime time)
 {
-    real32 wanted = vr.worldScale * factor;
-    XrVector3f forward = {0.0f, 0.0f, -1.0f}, along;
-    real32 shift;
+    uword hand;
 
-    if (wanted < VR_WORLD_SCALE_MIN)
+    for (hand = 0; hand < VR_HAND_COUNT; hand++)
     {
-        wanted = VR_WORLD_SCALE_MIN;
+        XrSpaceLocation location;
+        uword attempt;
+
+        vr.handPoseValid[hand] = FALSE;
+        /* grip first: it is the hand's own pose. Some runtimes leave it
+           untracked, so fall back to the aim pose */
+        for (attempt = 0; attempt < 2 && !vr.handPoseValid[hand]; attempt++)
+        {
+            XrSpace space = attempt == 0 ? vr.gripSpace[hand] : vr.aimSpace[hand];
+
+            if (space == XR_NULL_HANDLE)
+            {
+                continue;
+            }
+            memset(&location, 0, sizeof(location));
+            location.type = XR_TYPE_SPACE_LOCATION;
+            if (XR_SUCCEEDED(vrLocateHandSpace(space, vr.space, time, &location))
+                && (location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)
+                && (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)
+                && vrPoseSubmittable(&location.pose))
+            {
+                vr.handPose[hand] = location.pose;
+                vr.handPoseValid[hand] = TRUE;
+            }
+        }
     }
-    else if (wanted > VR_WORLD_SCALE_MAX)
+    if (vr.stageSpace != XR_NULL_HANDLE)
     {
-        wanted = VR_WORLD_SCALE_MAX;
+        XrSpaceLocation stage;
+
+        memset(&stage, 0, sizeof(stage));
+        stage.type = XR_TYPE_SPACE_LOCATION;
+        vr.floorValid = XR_SUCCEEDED(xrLocateSpace(vr.stageSpace, vr.space, time, &stage))
+                     && (stage.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)
+                     && vrFinite(stage.pose.position.y);
+        if (vr.floorValid)
+        {
+            vr.floorY = stage.pose.position.y;
+        }
     }
-    if (!vrFinite(wanted) || wanted <= 0.0f
-        || wanted == vr.worldScale)                         //already clamped
-    {
-        return FALSE;
-    }
-    if (mrCamera != NULL)
-    {
-        shift = mrCamera->distance * (1.0f / vr.worldScale - 1.0f / wanted);
-        vrQuatRotate(vr.anchorPose.orientation, forward, &along);
-        vr.worldOffset.x += along.x * shift;
-        vr.worldOffset.y += along.y * shift;
-        vr.worldOffset.z += along.z * shift;
-    }
-    SDL_Log("VR: world scale %.0f -> %.0f units/metre (fleet at %.2fm)",
-            vr.worldScale, wanted,
-            mrCamera != NULL ? mrCamera->distance / wanted : 0.0f);
-    vr.worldScale = wanted;
-    return TRUE;
 }
 
 /* Close the wheel, optionally running whatever wedge is highlighted. */
@@ -2981,18 +3676,34 @@ static void vrWheelFire(vrwheelslot const* slot, real32 haptic)
     }
     /* the group page is the one place a modifier changes the verb */
     if (cmd == VRW_CMD_GROUP_RECALL
-        && vrActionPressedHand(vr.gripAction, VR_HAND_LEFT))
+        && vrActionPressedHand(vr.contextAction, VR_HAND_LEFT))
     {
         cmd = VRW_CMD_GROUP_STORE;
     }
-    /* scale is presentation, so the OpenXR layer owns it rather than vrworld */
+    /* size and placement are presentation, so the OpenXR layer owns them
+       rather than vrworld */
     if (cmd == VRW_CMD_SCALE_UP || cmd == VRW_CMD_SCALE_DOWN)
     {
-        if (vrWorldScaleStep(cmd == VRW_CMD_SCALE_UP
-                             ? VR_WORLD_SCALE_STEP : 1.0f / VR_WORLD_SCALE_STEP))
+        if (vrViewSizeStep(cmd == VRW_CMD_SCALE_UP
+                           ? VR_WORLD_SCALE_STEP : 1.0f / VR_WORLD_SCALE_STEP))
         {
             vrHapticPulse(VR_HAND_LEFT, haptic * 0.5f, 18000000);
         }
+        return;
+    }
+    if (cmd == VRW_CMD_VIEW_MODE)
+    {
+        vrViewPlace(vr.lastInputTime,
+                    vr.viewMode == VR_VIEW_TABLE ? VR_VIEW_BRIDGE : VR_VIEW_TABLE,
+                    TRUE);
+        vrHapticPulse(VR_HAND_LEFT, haptic, 40000000);
+        return;
+    }
+    if (cmd == VRW_CMD_HUD)
+    {
+        vr.panelHidden = !vr.panelHidden;
+        vrHapticPulse(VR_HAND_LEFT, haptic, 30000000);
+        SDL_Log("VR: HUD %s", vr.panelHidden ? "hidden" : "shown");
         return;
     }
     /* Escape is a keystroke into the game's own region tree, not a fleet
@@ -3037,21 +3748,43 @@ static void vrWheelClose(bool32 commit)
     vr.wheelSubOpened = FALSE;
 }
 
-/* Left trigger holds the wheel open, the left stick picks a wedge, release
-   commits. Dwelling on a category wedge descends into it. */
+/* Open a wedge's page, highlighting nothing, so the stick's or the ray's
+   current direction cannot immediately commit something on the new page. */
+static void vrWheelDescend(sdword page, XrTime time, uword hand)
+{
+    vr.wheelPage = page;
+    vr.wheelSlot = -1;
+    vr.wheelSlotSince = time;
+    vr.wheelSubOpened = TRUE;
+    vrHapticPulse(hand, 0.30f, 22000000);
+    SDL_Log("VR: wheel descended to page %d", (int)page);
+}
+
+/* The left trigger opens the wheel, two ways:
+   - tap it, and the wheel stays up: point the right hand at a wedge and pull
+     the right trigger to pick it (or tilt the left stick and tap again);
+   - hold it, tilt the left stick at a wedge and let go, which picks it -
+     the original flick, for when the wheel is learned.
+   Dwelling the stick on a category wedge opens its page either way. */
 static void vrUpdateWheelInput(XrTime time, bool32 held)
 {
     vrwheelpage const* page;
     real32 lx, ly;
     sdword slot;
+    bool32 pressed = held && !vr.wheelPrevHeld;
+    bool32 released = !held && vr.wheelPrevHeld;
 
-    if (held && !vr.wheelOpen)
+    vr.wheelPrevHeld = held;
+    if (pressed && !vr.wheelOpen)
     {
         vr.wheelOpen = TRUE;
+        vr.wheelSticky = FALSE;
+        vr.wheelOpenedAt = time;
         vr.wheelPage = VR_WHEEL_PAGE_ROOT;
         vr.wheelSlot = -1;
         vr.wheelSlotSince = time;
         vr.wheelSubOpened = FALSE;
+        vr.wheelPointSlot = -1;
         vrHapticPulse(VR_HAND_LEFT, 0.25f, 20000000);
         SDL_Log("VR: wheel opened");
         return;
@@ -3060,15 +3793,43 @@ static void vrUpdateWheelInput(XrTime time, bool32 held)
     {
         return;
     }
-    if (!held)
+    page = vrWheelCurrentPage();
+    if (pressed && vr.wheelSticky)
     {
-        vrWheelClose(TRUE);
+        /* a second tap picks what the stick is on, or closes the wheel */
+        if (vr.wheelSlot >= 0 && vr.wheelSlot < page->slotCount
+            && page->slot[vr.wheelSlot].page >= 0)
+        {
+            vrWheelDescend(page->slot[vr.wheelSlot].page, time, VR_HAND_LEFT);
+            return;
+        }
+        vrWheelClose(vr.wheelSlot >= 0);
+        return;
+    }
+    if (released && !vr.wheelSticky)
+    {
+        if (vr.wheelSlot >= 0)
+        {
+            vrWheelClose(TRUE);
+        }
+        else if (time - vr.wheelOpenedAt < (vrTest.active ? 4000000000LL : 450000000LL))
+        {
+            vr.wheelSticky = TRUE;
+            SDL_Log("VR: wheel held open for pointing");
+        }
+        else
+        {
+            vrWheelClose(FALSE);
+        }
         return;
     }
 
-    page = vrWheelCurrentPage();
     vrActionStick(VR_HAND_LEFT, &lx, &ly);
     slot = vrWheelSlotFromStick(lx, ly, page->slotCount);
+    if (slot < 0 && vr.wheelPointHit)
+    {
+        return;                                 /* the right hand is pointing */
+    }
     if (slot != vr.wheelSlot)
     {
         vr.wheelSlot = slot;
@@ -3081,9 +3842,9 @@ static void vrUpdateWheelInput(XrTime time, bool32 held)
         }
         return;
     }
-    /* A wedge that adjusts a continuous quantity - hologram scale - would be
-       useless at one step per open-and-release, so those fire on an interval
-       while held instead, and consume the release so it does not fire twice. */
+    /* A wedge that adjusts a continuous quantity - the battle's size - would
+       be useless at one step per pick, so those fire on an interval while
+       the stick holds them, and the release does not fire them again. */
     if (slot >= 0 && slot < page->slotCount && page->slot[slot].repeat)
     {
         if (time >= vr.wheelRepeatAt)
@@ -3093,20 +3854,154 @@ static void vrUpdateWheelInput(XrTime time, bool32 held)
         }
         return;
     }
-    /* dwell on a category descends. Reset the highlight on the way in so the
-       stick's current direction cannot immediately commit something on the
-       new page - the player has to aim again, which is what they expect. */
     if (slot >= 0 && !vr.wheelSubOpened && slot < page->slotCount
         && page->slot[slot].page >= 0
         && time - vr.wheelSlotSince >= VR_WHEEL_HOLD_NS)
     {
-        vr.wheelPage = page->slot[slot].page;
-        vr.wheelSlot = -1;
-        vr.wheelSlotSince = time;
-        vr.wheelSubOpened = TRUE;
-        vrHapticPulse(VR_HAND_LEFT, 0.30f, 22000000);
-        SDL_Log("VR: wheel descended to page %d", (int)vr.wheelPage);
+        vrWheelDescend(page->slot[slot].page, time, VR_HAND_LEFT);
     }
+}
+
+/* Point-and-click on the wheel with the right hand. Returns TRUE when the
+   right ray is on the wheel, in which case the right trigger belongs to it. */
+static bool32 vrUpdateWheelPointer(XrTime time, bool32 triggerDown,
+                                   bool32 triggerPressed)
+{
+    vrcard const* card = &vr.card[VR_CARD_WHEEL];
+    vrwheelpage const* page;
+    XrSpaceLocation location;
+    XrVector3f forward = {0.0f, 0.0f, -1.0f}, direction, origin, local, localDir;
+    real32 t, height, u, v, x, y, dx, dy, r, angle, span;
+    sdword slot;
+
+    vr.wheelPointHit = FALSE;
+    vr.wheelPointSlot = -1;
+    if (!vr.wheelOpen || !card->poseValid || card->winWidth <= 0)
+    {
+        return FALSE;
+    }
+    memset(&location, 0, sizeof(location));
+    location.type = XR_TYPE_SPACE_LOCATION;
+    if (XR_FAILED(vrLocateHandSpace(vr.aimSpace[VR_HAND_RIGHT], vr.space, time, &location))
+        || !(location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)
+        || !(location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))
+    {
+        return FALSE;
+    }
+    vrQuatRotate(location.pose.orientation, forward, &direction);
+    origin.x = location.pose.position.x - card->pose.position.x;
+    origin.y = location.pose.position.y - card->pose.position.y;
+    origin.z = location.pose.position.z - card->pose.position.z;
+    vrQuatUnrotate(card->pose.orientation, origin, &local);
+    vrQuatUnrotate(card->pose.orientation, direction, &localDir);
+    if (localDir.z > -1e-5f)
+    {
+        return FALSE;
+    }
+    t = -local.z / localDir.z;
+    if (t <= 0.0f)
+    {
+        return FALSE;
+    }
+    height = card->widthMetres * (real32)card->winHeight / (real32)card->winWidth;
+    u = (local.x + t * localDir.x) / card->widthMetres + 0.5f;
+    v = 0.5f - (local.y + t * localDir.y) / height;
+
+    if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f)
+    {
+        return FALSE;
+    }
+    vr.wheelPointHit = TRUE;
+    vrWorldSetRayLimit(VR_HAND_RIGHT, t);
+
+    /* same geometry vrCardDrawWheel lays out */
+    x = u * (real32)card->winWidth;
+    y = v * (real32)card->winHeight;
+    dx = x - (real32)(card->winWidth / 2);
+    dy = y - (real32)(card->winHeight / 2);
+    span = (real32)(card->winWidth < card->winHeight ? card->winWidth : card->winHeight);
+    r = sqrtf(dx * dx + dy * dy);
+    page = vrWheelCurrentPage();
+    slot = -1;
+    if (r < span * 0.155f)
+    {
+        slot = -2;                                          /* the hub */
+    }
+    else if (r <= span * 0.50f && page->slotCount > 0)
+    {
+        angle = atan2f(dx, -dy);                            /* 0 = up, clockwise */
+        if (angle < 0.0f)
+        {
+            angle += 6.2831853f;
+        }
+        slot = ((sdword)((angle / 6.2831853f) * (real32)page->slotCount + 0.5f))
+             % page->slotCount;
+    }
+    vr.wheelPointSlot = slot;
+    if (slot >= 0 && slot != vr.wheelSlot)
+    {
+        vr.wheelSlot = slot;
+        vr.wheelSlotSince = time;
+        vr.wheelSubOpened = TRUE;               /* pointing never dwell-opens */
+        vrHapticPulse(VR_HAND_RIGHT, 0.14f, 9000000);
+    }
+    else if (slot == -2 && vr.wheelSlot != -1)
+    {
+        vr.wheelSlot = -1;
+    }
+
+    if (triggerPressed)
+    {
+        if (slot == -2)
+        {
+            if (vr.wheelPage != VR_WHEEL_PAGE_ROOT)
+            {
+                vr.wheelPage = VR_WHEEL_PAGE_ROOT;
+                vr.wheelSlot = -1;
+                vrHapticPulse(VR_HAND_RIGHT, 0.22f, 18000000);
+            }
+            else
+            {
+                vrWheelClose(FALSE);
+            }
+        }
+        else if (slot >= 0 && slot < page->slotCount)
+        {
+            vrwheelslot const* picked = &page->slot[slot];
+
+            if (picked->page >= 0)
+            {
+                vrWheelDescend(picked->page, time, VR_HAND_RIGHT);
+            }
+            else if (vrWheelSlotEnabled(picked,
+                         vrActionPressedHand(vr.contextAction, VR_HAND_LEFT)))
+            {
+                SDL_Log("VR: wheel pick '%s' by pointing", picked->label);
+                vrWheelFire(picked, 0.50f);
+                vrHapticPulse(VR_HAND_RIGHT, 0.40f, 30000000);
+                if (picked->repeat)
+                {
+                    vr.wheelPointRepeatAt = time + VR_WHEEL_REPEAT_FIRST_NS;
+                }
+                else
+                {
+                    vr.wheelSlot = -1;
+                    vrWheelClose(FALSE);
+                }
+            }
+            else
+            {
+                vrHapticPulse(VR_HAND_RIGHT, 0.08f, 12000000);  /* greyed out */
+            }
+        }
+    }
+    else if (triggerDown && slot >= 0 && slot < page->slotCount
+             && page->slot[slot].repeat && time >= vr.wheelPointRepeatAt)
+    {
+        vrWheelFire(&page->slot[slot], 0.30f);
+        vr.wheelPointRepeatAt = time + VR_WHEEL_REPEAT_NS;
+    }
+    return TRUE;
 }
 
 static void vrUpdateInput(XrTime time)
@@ -3124,6 +4019,7 @@ static void vrUpdateInput(XrTime time)
     bool32 panelOwns[VR_HAND_COUNT] = {FALSE, FALSE};
     bool32 select[VR_HAND_COUNT], context[VR_HAND_COUNT], back[VR_HAND_COUNT];
     bool32 managerOpen, managerActive, keysOpen;
+    bool32 wheelOwnsRight = FALSE;
     uword const handOrder[VR_HAND_COUNT] = {VR_HAND_RIGHT, VR_HAND_LEFT};
     real32 deltaSeconds = 1.0f / 72.0f;
     uword hand, orderIndex;
@@ -3143,6 +4039,7 @@ static void vrUpdateInput(XrTime time)
     {
         return;
     }
+    vrTestInputRead();
     if (vr.lastInputTime != 0 && time > vr.lastInputTime)
     {
         deltaSeconds = (real32)((double)(time - vr.lastInputTime) / 1000000000.0);
@@ -3158,7 +4055,10 @@ static void vrUpdateInput(XrTime time)
         select[hand] = vrActionPressedHand(vr.selectAction, hand);
         context[hand] = vrActionPressedHand(vr.contextAction, hand);
         back[hand] = vrActionPressedHand(vr.backAction, hand);
+        vr.handTrigger[hand] = select[hand];
+        vr.handGrip[hand] = grip[hand];
     }
+    vrLocateHands(time);
     /* A manager owns the pointer as soon as the game opens it, but it only
        takes input away from the world once its panel has actually reached
        the compositor. Otherwise a presentation failure locks the user out
@@ -3262,14 +4162,20 @@ static void vrUpdateInput(XrTime time)
                     dir[VR_HAND_RIGHT][0], dir[VR_HAND_RIGHT][1],
                     dir[VR_HAND_RIGHT][2]);
         }
-        /* No grab-the-space gestures. Traversal follows Homeworld's own
-           mechanic: select a ship and focus on it (left stick click). Single
-           grip drags did nothing, and the two-grip pinch that used to zoom and
-           orbit the hologram is gone - the grips have plainer jobs now (add to
-           selection, step through the fleet) and holding both to reach a
-           camera verb that the left stick and the wheel already carry made a
-           two-handed chord out of something either hand could do alone. */
+        /* PC VR 0.8: the grips grab the battle itself - one hand drags it,
+           both move, turn and resize it. Their old jobs moved: add-to-
+           selection is left X, and stepping through the fleet is a flick of
+           the right stick. */
+        vrUpdateGrab(grip, (real32 const (*)[3])pos, tracked,
+                     !managerActive && !keysOpen && !vrWorldSensorsBriefing());
     }
+    else
+    {
+        vrUpdateGrab(grip, NULL, tracked, FALSE);
+    }
+    wheelOwnsRight = vrUpdateWheelPointer(time, select[VR_HAND_RIGHT],
+                                          select[VR_HAND_RIGHT]
+                                          && !vr.prevSelect[VR_HAND_RIGHT]);
 
     if (!vr.worldInteractive)
     {
@@ -3300,13 +4206,13 @@ static void vrUpdateInput(XrTime time)
     }
     else
     {
-        /* in-game: left stick orbits, right stick Y zooms, and right grip
-           turns the right stick into a fleet traversal control - flick it
-           left/right to step the camera through the fleet. Cycling used to
-           sit on a bare flick, which fired by accident while zooming. */
+        /* in-game: left stick turns the battle (orbits the game camera),
+           right stick up/down zooms, and a sideways flick of the right stick
+           steps through the fleet. The flick has to be a clear sideways one
+           - well past the zoom's deadzone across, and close to level - so
+           zooming never fires it by accident. */
         real32 lx, ly, rx, ry;
         sdword cycleDir;
-        bool32 traversing;
 
         vrActionStick(VR_HAND_LEFT, &lx, &ly);
         vrActionStick(VR_HAND_RIGHT, &rx, &ry);
@@ -3317,7 +4223,6 @@ static void vrUpdateInput(XrTime time)
                     (unsigned)vr.frameCount, lx, ly, rx, ry,
                     (int)(lx * lx + ly * ly > 0.04f));
         }
-        traversing = grip[VR_HAND_RIGHT] && !managerActive;
 
         /* Pull the hologram back to the whole battlespace when the sensor
            view comes up, and put it back afterwards. Watched as a state
@@ -3334,19 +4239,23 @@ static void vrUpdateInput(XrTime time)
             vr.prevSensorsOverlay = vrWorldSensorsOverlayActive();
             if (vr.prevSensorsOverlay)
             {
+                /* The sensor view holds the camera at 1.8x the battlespace's
+                   span from its centre (VRW_SENSOR_CAM_FACTOR); this size
+                   fits that span into the view's diameter, centred on the
+                   table. */
                 real32 metres = vrWorldSensorsViewMetres();
 
-                vr.scaleBeforeSensors = vr.worldScale;
-                vr.worldScale = vrWorldSensorsSpan() / (metres * 0.5f);
-                SDL_Log("VR: sensor view scale %.0f -> %.0f units/m (span %.0f)",
-                        vr.scaleBeforeSensors, vr.worldScale,
+                vr.viewDistBeforeSensors = vr.viewDist;
+                vr.viewDist = metres * 0.5f * 1.8f;
+                SDL_Log("VR: sensor view size %.2f -> %.2f (span %.0f)",
+                        vr.viewDistBeforeSensors, vr.viewDist,
                         vrWorldSensorsSpan());
             }
-            else if (vr.scaleBeforeSensors > 0.0f)
+            else if (vr.viewDistBeforeSensors > 0.0f)
             {
-                SDL_Log("VR: sensor view scale restored to %.0f units/m",
-                        vr.scaleBeforeSensors);
-                vr.worldScale = vr.scaleBeforeSensors;
+                SDL_Log("VR: sensor view size restored to %.2f",
+                        vr.viewDistBeforeSensors);
+                vr.viewDist = vr.viewDistBeforeSensors;
             }
         }
 
@@ -3374,7 +4283,7 @@ static void vrUpdateInput(XrTime time)
         }
         /* while the grip claims the right stick, it steers the fleet and
            nothing else: a diagonal flick must not also drive the zoom */
-        if (!managerActive && !traversing && !vrWorldSensorsActive()
+        if (!managerActive && !vrWorldSensorsActive()
             && (ry > 0.25f || ry < -0.25f)
             && !vrWorldMoveActive())
         {
@@ -3399,13 +4308,20 @@ static void vrUpdateInput(XrTime time)
                 vrWorldCameraZoom(1.0f - ry * 0.02f);
             }
         }
-        cycleDir = traversing
-                 ? ((rx > 0.7f) ? 1 : (rx < -0.7f) ? -1 : 0) : 0;
+        cycleDir = 0;
+        if (!managerActive && !vrWorldMoveActive() && ry < 0.45f && ry > -0.45f)
+        {
+            cycleDir = (rx > 0.8f) ? 1 : (rx < -0.8f) ? -1 : 0;
+        }
+        else if (vr.prevCycleDir != 0 && (rx > 0.5f || rx < -0.5f))
+        {
+            cycleDir = vr.prevCycleDir;                     /* still held */
+        }
         if (cycleDir != 0 && vr.prevCycleDir == 0)
         {
             vrWorldFocusCycle(cycleDir);
-            SDL_Log("VR: fleet cycle %+d (right grip + right stick)",
-                    (int)cycleDir);
+            vrHapticPulse(VR_HAND_RIGHT, 0.22f, 16000000);
+            SDL_Log("VR: fleet cycle %+d (right stick flick)", (int)cycleDir);
         }
         vr.prevCycleDir = cycleDir;
         if (vr.stickRotating)
@@ -3455,6 +4371,7 @@ static void vrUpdateInput(XrTime time)
                              && !(vr.worldInteractive && vrWorldSensorsBriefing());
         sdword lockedPanelHand = -1;
         sdword pointerCandidate = -1;
+        bool32 hudSeeThrough = vrHudTransparent() && !keysOpen;
 
         for (hand = 0; hand < VR_HAND_COUNT; hand++)
         {
@@ -3466,12 +4383,23 @@ static void vrUpdateInput(XrTime time)
             }
             panelHit[hand] = vrPointerFromHand(hand, time, &panelX[hand],
                                                &panelY[hand], &panelT[hand]);
+            /* the HUD is mostly see-through: only its interface catches
+               the ray, and the battle behind the rest stays pointable */
+            if (panelHit[hand] && hudSeeThrough
+                && !vrHudOpaqueAt(panelX[hand], panelY[hand]))
+            {
+                panelHit[hand] = FALSE;
+            }
             if (!panelHit[hand])
             {
                 continue;
             }
             worldT = vr.worldInteractive ? vrWorldHandHitDistance((sdword)hand) : -1.0f;
+            /* The panel is composited over the battle, so whatever is drawn
+               on it is in front of everything as far as the eye can tell -
+               and the see-through parts were already ruled out above. */
             panelOwns[hand] = !vr.worldInteractive || managerOpen || keysOpen
+                           || hudSeeThrough
                            || worldT < 0.0f || panelT[hand] <= worldT;
             if (panelOwns[hand] && vr.worldInteractive)
             {
@@ -3540,6 +4468,12 @@ static void vrUpdateInput(XrTime time)
         if (hand == VR_HAND_LEFT && vr.worldInteractive && !keysOpen)
         {
             vr.prevSelect[hand] = select[hand];             //wheel owns it
+            continue;
+        }
+        if (hand == VR_HAND_RIGHT && wheelOwnsRight
+            && vr.selectGestureHand != (sdword)hand)
+        {
+            vr.prevSelect[hand] = select[hand];             //pointing at the wheel
             continue;
         }
         if (select[hand] && !vr.prevSelect[hand])
@@ -3622,7 +4556,7 @@ static void vrUpdateInput(XrTime time)
                 {
                     bool32 changed = FALSE;
 
-                    vr.selectAdditive = grip[VR_HAND_LEFT];
+                    vr.selectAdditive = context[VR_HAND_LEFT];
                     vr.selectGestureHand = hand;
                     /* Homeworld's left button both selects and issues the
                        default order, told apart by what is under it: one of
@@ -3745,18 +4679,12 @@ static void vrUpdateInput(XrTime time)
                 && vr.attackGestureHand < 0)
             {
                 if (hand == VR_HAND_LEFT && vr.worldInteractive && !managerActive
-                    && !keysOpen)
+                    && !keysOpen && !panelOwns[hand])
                 {
-                    /* Left hand is the commander's: X is undo, not a mirror of
-                       the right hand's order button. The old right-grip+A/X
-                       chord that pushed the Dock key is gone - the smart order
-                       already docks when aimed at a friendly ship, so it was a
-                       third meaning on the right grip for nothing. */
-                    bool32 undone = vrWorldCommand(VRW_CMD_UNDO, 0);
-
-                    vrHapticPulse(hand, undone ? 0.34f : 0.12f,
-                                  undone ? 30000000 : 16000000);
-                    SDL_Log("VR: undo via left X, applied=%d", (int)undone);
+                    /* Left X is a held modifier in-game: add to the
+                       selection (Shift), and store rather than recall on the
+                       wheel's Groups page. Undo lives on the wheel. */
+                    vrHapticPulse(hand, 0.12f, 12000000);
                 }
                 else if (panelOwns[hand])
                 {
@@ -3963,13 +4891,11 @@ static void vrUpdateInput(XrTime time)
                 }
                 vrHapticPulse(hand, 0.22f, 18000000);
             }
-            /* A path already committed and being flown is cancellable from Y
-               only. On the right hand that press is wanted for the attack
-               itself, and an attack supersedes the flown path anyway, so
-               nothing is lost by letting it through. */
+            /* An order still being placed is cancelled by either back
+               button. (A path already being flown is stopped with Halt on
+               the wheel's Orders page; Y is the game menu.) */
             else if (vrWorldMoveActive() || vrWorldPathDrawing()
-                || vrWorldTargetSweepCount() > 0
-                || (hand == VR_HAND_LEFT && vrWorldPathActive()))
+                || vrWorldTargetSweepCount() > 0)
             {
                 vrWorldMoveCancel();
                 vrWorldPathCancel();
@@ -4009,43 +4935,14 @@ static void vrUpdateInput(XrTime time)
                 }
                 vrHapticPulse(hand, 0.38f, 35000000);
             }
-            else if (hand == VR_HAND_LEFT)
+            else if (vr.worldInteractive && hand == VR_HAND_RIGHT
+                     && feStack[feStackIndex].screen == NULL)
             {
-                /* Y on the commander's hand shows and hides the wrist panel
-                   and its cards. This used to need left-grip+B/Y, and Build
-                   used to need right-grip+B/Y - both chords are gone, so the
-                   right grip now means one thing only: navigate. Build lives
-                   on the wheel, which reaches every manager. */
-                vr.panelHidden = !vr.panelHidden;
-                vrHapticPulse(hand, 0.25f, 25000000);
-                SDL_Log("VR: wrist panel %s", vr.panelHidden ? "hidden" : "shown");
-            }
-            else if (vr.worldInteractive && !managerActive)
-            {
-                /* Attack preview. Nothing is decided yet - the ray simply
-                   turns hostile and waits - so this is safe to start with an
-                   empty selection or over empty space; the release is what
-                   asks whether an order is actually legal.
-
-                   When another gesture already owns the hand the press is
-                   swallowed rather than falling through to Escape: in-game,
-                   B opening the menu because the trigger happened to be down
-                   is the kind of surprise a modal button must never spring. */
-                if (vr.selectGestureHand < 0 && vr.contextGestureHand < 0)
-                {
-                    vr.attackGestureHand = (sdword)hand;
-                    vrHapticPulse(hand, 0.26f, 28000000);
-                    SDL_Log("VR: hand %u attack preview begin, hover=%d",
-                            (unsigned)hand,
-                            (int)vrWorldHandHasTarget((sdword)hand));
-                }
-                else
-                {
-                    SDL_Log("VR: hand %u attack preview ignored, hand busy "
-                            "(select=%d context=%d)", (unsigned)hand,
-                            (int)vr.selectGestureMode,
-                            (int)vr.contextGestureMode);
-                }
+                /* B is back/cancel only (PC VR 0.8 - it used to be a held
+                   attack button). With nothing to cancel there is nothing to
+                   do; the game menu is Y. */
+                vrHapticPulse(hand, 0.08f, 10000000);
+                SDL_Log("VR: B with nothing to cancel");
             }
             else
             {
@@ -4139,7 +5036,7 @@ static void vrUpdateInput(XrTime time)
             }
             else if (vrWorldHandHasSelectable((sdword)hand))
             {
-                intent = grip[VR_HAND_LEFT] ? VRW_INTENT_ADD_SELECT : VRW_INTENT_SELECT;
+                intent = context[VR_HAND_LEFT] ? VRW_INTENT_ADD_SELECT : VRW_INTENT_SELECT;
             }
             else if (vrWorldHandHasTarget((sdword)hand))
             {
@@ -4149,11 +5046,11 @@ static void vrUpdateInput(XrTime time)
         }
     }
 
-    /* left grip: Shift for world additive selection, never leak a modifier
-       into a modal manager panel. */
+    /* left X held: Shift, for adding to the selection. Never leak a
+       modifier into a modal manager panel. */
     {
-        bool32 gripLeft = !managerActive
-                        && vrActionPressedHand(vr.gripAction, VR_HAND_LEFT);
+        bool32 gripLeft = !managerActive && vr.worldInteractive
+                        && context[VR_HAND_LEFT];
 
         if (gripLeft != vr.prevGripLeft)
         {
@@ -4222,7 +5119,7 @@ static void vrUpdateInput(XrTime time)
                            useful - it snapped back to the anchor captured on
                            the main menu. */
                         vrWorldCameraFocusSelection();
-                        vrRecentreHologram(time);
+                        vrViewPlace(time, vr.viewMode, FALSE);
                         vr.prevStickClick[hand] = pressed;
                         vr.stickClickKey[hand] = 0;
                         continue;
@@ -4852,6 +5749,11 @@ static bool32 vrCreateStereoSwapchains(void)
         if (maxHeight > 0 && wantHeight > maxHeight) wantHeight = maxHeight;
         if (wantWidth > 4096)  wantWidth = 4096;
         if (wantHeight > 4096) wantHeight = 4096;
+        if (vrTest.active)
+        {                                       /* testing on a software renderer */
+            wantWidth /= 2;
+            wantHeight /= 2;
+        }
 
         if (vrCreateEyeSwapchainsSized(wantWidth, wantHeight) && vrCreateEyeTargets())
         {
@@ -4902,6 +5804,194 @@ static void vrBlitEye(uword eye, uint32_t imageIndex)
 
 /* Render the game world once per eye and fill in the projection layer.
    Returns TRUE when the layer should be submitted this frame. */
+/*-----------------------------------------------------------------------------
+    Things in the room rather than in the battle: wireframe hands at the
+    controllers, a ring on the floor under the player, and the rim of the
+    table the battle sits on. Drawn in real metres from the eye's own pose,
+    after the battle, on top of it.
+----------------------------------------------------------------------------*/
+static void vrRoomPoint(XrPosef const* pose, real32 x, real32 y, real32 z)
+{
+    XrVector3f local = {x, y, z}, world;
+
+    vrQuatRotate(pose->orientation, local, &world);
+    glVertex3f(pose->position.x + world.x, pose->position.y + world.y,
+               pose->position.z + world.z);
+}
+
+static void vrRoomLine(XrPosef const* pose, real32 const a[3], real32 const b[3])
+{
+    vrRoomPoint(pose, a[0], a[1], a[2]);
+    vrRoomPoint(pose, b[0], b[1], b[2]);
+}
+
+static void vrDrawHand(uword hand)
+{
+    XrPosef const* pose = &vr.handPose[hand];
+    real32 const side = (hand == VR_HAND_RIGHT) ? 1.0f : -1.0f;
+    /* a fist around the controller, in the grip pose's frame: +X right,
+       +Y up, -Z where the index finger points */
+    static real32 const box[8][3] = {
+        {-0.032f, -0.030f, -0.045f}, { 0.032f, -0.030f, -0.045f},
+        { 0.032f,  0.040f, -0.045f}, {-0.032f,  0.040f, -0.045f},
+        {-0.036f, -0.034f,  0.050f}, { 0.036f, -0.034f,  0.050f},
+        { 0.036f,  0.044f,  0.050f}, {-0.036f,  0.044f,  0.050f},
+    };
+    static sdword const edges[12][2] = {
+        {0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}
+    };
+    real32 knuckle[3] = {0.0f, 0.030f, -0.045f};
+    real32 tip[3], mid[3];
+    real32 thumbBase[3], thumbTip[3];
+    real32 arm[4][3];
+    sdword i;
+
+    if (!vr.handPoseValid[hand])
+    {
+        return;
+    }
+    if (vr.handGrip[hand])
+    {
+        glColor4f(1.0f, 0.72f, 0.30f, 0.95f);               /* holding the battle */
+    }
+    else
+    {
+        glColor4f(0.45f, 0.85f, 1.0f, 0.85f);
+    }
+    glBegin(GL_LINES);
+    for (i = 0; i < 12; i++)
+    {
+        vrRoomLine(pose, box[edges[i][0]], box[edges[i][1]]);
+    }
+    /* index finger: pointing when the trigger is up, curled when pulled */
+    mid[0] = 0.0f;
+    if (vr.handTrigger[hand])
+    {
+        mid[1] = 0.030f;  mid[2] = -0.075f;
+        tip[0] = 0.0f; tip[1] = 0.000f; tip[2] = -0.085f;
+    }
+    else
+    {
+        mid[1] = 0.030f;  mid[2] = -0.090f;
+        tip[0] = 0.0f; tip[1] = 0.028f; tip[2] = -0.130f;
+    }
+    vrRoomLine(pose, knuckle, mid);
+    vrRoomLine(pose, mid, tip);
+    /* thumb across the top, on the inside of the hand */
+    thumbBase[0] = -side * 0.030f; thumbBase[1] = 0.040f; thumbBase[2] = 0.010f;
+    thumbTip[0] = -side * 0.012f;  thumbTip[1] = 0.058f;  thumbTip[2] = -0.040f;
+    vrRoomLine(pose, thumbBase, thumbTip);
+    /* forearm stub, so the hand reads as an arm and not a floating box */
+    arm[0][0] = -0.030f; arm[0][1] = -0.010f; arm[0][2] = 0.050f;
+    arm[1][0] =  0.030f; arm[1][1] = -0.010f; arm[1][2] = 0.050f;
+    arm[2][0] = -0.026f; arm[2][1] = -0.060f; arm[2][2] = 0.230f;
+    arm[3][0] =  0.026f; arm[3][1] = -0.060f; arm[3][2] = 0.230f;
+    vrRoomLine(pose, arm[0], arm[2]);
+    vrRoomLine(pose, arm[1], arm[3]);
+    vrRoomLine(pose, arm[2], arm[3]);
+    glEnd();
+}
+
+static void vrDrawRoomCircle(real32 cx, real32 cy, real32 cz, real32 radius,
+                             sdword segments)
+{
+    sdword i;
+
+    glBegin(GL_LINE_LOOP);
+    for (i = 0; i < segments; i++)
+    {
+        real32 a = 6.2831853f * (real32)i / (real32)segments;
+
+        glVertex3f(cx + cosf(a) * radius, cy, cz + sinf(a) * radius);
+    }
+    glEnd();
+}
+
+static void vrDrawRoomOverlays(uword eye)
+{
+    real32 view[16];
+    GLint matrixMode;
+    uword hand;
+
+    glGetIntegerv(GL_MATRIX_MODE, &matrixMode);
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    vrEyeProjection(0.02f, 200.0f);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    vrPoseToViewMatrix(vr.eyePose[eye], 1.0f, view);
+    glLoadMatrixf(view);
+
+    rndLightingEnable(FALSE);
+    rndTextureEnable(FALSE);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_FOG);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glLineWidth(2.0f);
+
+    /* floor ring under the player's head, when the runtime knows the floor */
+    if (vr.floorValid)
+    {
+        real32 hx = (vr.eyePose[0].position.x + vr.eyePose[1].position.x) * 0.5f;
+        real32 hz = (vr.eyePose[0].position.z + vr.eyePose[1].position.z) * 0.5f;
+        sdword i;
+
+        glColor4f(0.35f, 0.60f, 0.80f, 0.45f);
+        vrDrawRoomCircle(hx, vr.floorY + 0.005f, hz, 0.35f, 48);
+        glColor4f(0.35f, 0.60f, 0.80f, 0.20f);
+        vrDrawRoomCircle(hx, vr.floorY + 0.005f, hz, 0.70f, 64);
+        glBegin(GL_LINES);
+        for (i = 0; i < 8; i++)
+        {
+            real32 a = 6.2831853f * (real32)i / 8.0f;
+
+            glVertex3f(hx + cosf(a) * 0.35f, vr.floorY + 0.005f, hz + sinf(a) * 0.35f);
+            glVertex3f(hx + cosf(a) * 0.70f, vr.floorY + 0.005f, hz + sinf(a) * 0.70f);
+        }
+        glEnd();
+    }
+
+    /* the table's rim: where the battle is pinned, at the height it sits */
+    if (vr.viewPlaced && vr.viewMode == VR_VIEW_TABLE && vr.worldInteractive
+        && !vrWorldSensorsOverlayActive())
+    {
+        sdword i;
+
+        glColor4f(0.40f, 0.80f, 0.95f, 0.28f);
+        vrDrawRoomCircle(vr.viewPos.x, vr.viewPos.y, vr.viewPos.z,
+                         VR_TABLE_RIM_RADIUS, 72);
+        glBegin(GL_LINES);
+        for (i = 0; i < 4; i++)
+        {
+            real32 a = vr.viewYaw + 1.5707963f * (real32)i;
+
+            glVertex3f(vr.viewPos.x + cosf(a) * VR_TABLE_RIM_RADIUS,
+                       vr.viewPos.y,
+                       vr.viewPos.z + sinf(a) * VR_TABLE_RIM_RADIUS);
+            glVertex3f(vr.viewPos.x + cosf(a) * (VR_TABLE_RIM_RADIUS + 0.04f),
+                       vr.viewPos.y,
+                       vr.viewPos.z + sinf(a) * (VR_TABLE_RIM_RADIUS + 0.04f));
+        }
+        glEnd();
+    }
+
+    for (hand = 0; hand < VR_HAND_COUNT; hand++)
+    {
+        vrDrawHand(hand);
+    }
+
+    glLineWidth(1.0f);
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    glPopMatrix();
+    glMatrixMode((GLenum)matrixMode);
+}
+
 static bool32 vrRenderEyes(XrTime displayTime)
 {
     XrViewLocateInfo locateInfo;
@@ -4970,14 +6060,9 @@ static bool32 vrRenderEyes(XrTime displayTime)
     }
 
     {
-        XrPosef adjusted = vr.anchorPose;
-
-        /* free hologram translation composes as a LOCAL-space shift of
-           the anchor (grip drags / crawl glide) */
-        adjusted.position.x += vr.worldOffset.x;
-        adjusted.position.y += vr.worldOffset.y;
-        adjusted.position.z += vr.worldOffset.z;
-        vrPoseToModelMatrix(adjusted, vr.worldScale, anchorModel);
+        /* the anchor this frame's rays were resolved against, so what the
+           hands point at and what is drawn can never disagree */
+        vrPoseToModelMatrix(vr.frameAnchor, vr.worldScale, anchorModel);
     }
 
     /* the eye renders overwrite the rndCamera/ProjectionMatrix globals with
@@ -5092,6 +6177,8 @@ static bool32 vrRenderEyes(XrTime displayTime)
         vr.eyeActive = TRUE;
         rndMainViewRenderFunction(mrCamera);
         vrWorldDrawOverlays();                              //rays, rings, move disc
+        vr.eyePose[eye] = views[eye].pose;
+        vrDrawRoomOverlays(eye);                            //hands, floor, table rim
         vr.eyeActive = FALSE;
         vr.debugEye = -1;
 #ifndef HW_VR_GL4ES
@@ -5185,6 +6272,9 @@ bool32 vrInit(sdword width, sdword height)
     vr.contextGestureHand = -1;
     vr.attackGestureHand = -1;
     vr.pointerHand = -1;
+    vr.viewMode = VR_VIEW_TABLE;
+    vr.wheelPointSlot = -1;
+    vrTestInputInit();
     vrCardInit();
     for (pass = 0; pass < 3; pass++)
     {
@@ -5210,6 +6300,22 @@ bool32 vrInit(sdword width, sdword height)
     {
         vrShutdown();
         return FALSE;
+    }
+
+    /* The floor, for the ring drawn under the player. Optional: a runtime
+       without a stage space just doesn't get one. */
+    {
+        XrReferenceSpaceCreateInfo stageInfo;
+
+        memset(&stageInfo, 0, sizeof(stageInfo));
+        stageInfo.type = XR_TYPE_REFERENCE_SPACE_CREATE_INFO;
+        stageInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
+        stageInfo.poseInReferenceSpace.orientation.w = 1.0f;
+        if (XR_FAILED(xrCreateReferenceSpace(vr.session, &stageInfo, &vr.stageSpace)))
+        {
+            vr.stageSpace = XR_NULL_HANDLE;
+            SDL_Log("VR: no stage space - floor ring off");
+        }
     }
 
     vr.active = TRUE;
@@ -5251,6 +6357,7 @@ static void vrHandleSessionState(XrEventDataSessionStateChanged const* event)
             vr.quadPlaced = FALSE;
             vr.managerPlaced = FALSE;
             vr.managerFollowing = FALSE;
+            vr.hudPlaced = FALSE;
             break;
         case XR_SESSION_STATE_STOPPING:
             xrEndSession(vr.session);
@@ -5264,6 +6371,39 @@ static void vrHandleSessionState(XrEventDataSessionStateChanged const* event)
             break;
         default:
             break;
+    }
+}
+
+/* Which controller layout the runtime matched, per hand. The first thing
+   to look at in a log when a button does nothing. */
+static void vrLogInteractionProfiles(void)
+{
+    uword hand;
+
+    for (hand = 0; hand < VR_HAND_COUNT; hand++)
+    {
+        XrInteractionProfileState state;
+        char name[XR_MAX_PATH_LENGTH];
+        uint32_t length = 0;
+
+        memset(&state, 0, sizeof(state));
+        state.type = XR_TYPE_INTERACTION_PROFILE_STATE;
+        if (XR_FAILED(xrGetCurrentInteractionProfile(vr.session, vr.handPath[hand], &state)))
+        {
+            SDL_Log("VR: %s hand: interaction profile unavailable",
+                    hand == VR_HAND_LEFT ? "left" : "right");
+            continue;
+        }
+        if (state.interactionProfile == XR_NULL_PATH)
+        {
+            SDL_Log("VR: %s hand: no controller bound",
+                    hand == VR_HAND_LEFT ? "left" : "right");
+            continue;
+        }
+        name[0] = '\0';
+        xrPathToString(vr.instance, state.interactionProfile, sizeof(name), &length, name);
+        SDL_Log("VR: %s hand: controller profile %s",
+                hand == VR_HAND_LEFT ? "left" : "right", name);
     }
 }
 
@@ -5290,7 +6430,12 @@ static void vrPollEvents(void)
                 vr.quadPlaced = FALSE;
                 vr.managerPlaced = FALSE;
                 vr.managerFollowing = FALSE;
+                vr.hudPlaced = FALSE;
+                vr.viewPlaced = FALSE;
                 SDL_Log("VR: reference space changed, re-anchoring");
+                break;
+            case XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED:
+                vrLogInteractionProfiles();
                 break;
             case XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING:
                 vr.sessionRunning = FALSE;
@@ -5393,15 +6538,32 @@ static void vrFrameInner(void)
         /* capture the pure game camera matrix (the eye passes overwrite
            rndCameraMatrix later) and refresh the LOCAL->world transforms */
         {
-            real32 anchorPos[3] = {vr.anchorPose.position.x + vr.worldOffset.x,
-                                   vr.anchorPose.position.y + vr.worldOffset.y,
-                                   vr.anchorPose.position.z + vr.worldOffset.z};
-            real32 anchorQuat[4] = {vr.anchorPose.orientation.x,
-                                    vr.anchorPose.orientation.y,
-                                    vr.anchorPose.orientation.z,
-                                    vr.anchorPose.orientation.w};
-
+            XrPosef anchor;
+            real32 scale;
+            real32 anchorPos[3], anchorQuat[4];
             bool32 was = vr.worldInteractive;
+
+            /* A battle starts on the table in front of the player; leaving
+               the game forgets the placement so the next one does too. */
+            if (!gameIsRunning)
+            {
+                vr.viewPlaced = FALSE;
+                vr.grabHands = 0;
+            }
+            else if (!vr.viewPlaced && mrCamera != NULL)
+            {
+                vrViewPlace(frameState.predictedDisplayTime, vr.viewMode, TRUE);
+            }
+            vrViewAnchor(&anchor, &scale);
+            vr.worldScale = scale;
+            vr.frameAnchor = anchor;
+            anchorPos[0] = anchor.position.x;
+            anchorPos[1] = anchor.position.y;
+            anchorPos[2] = anchor.position.z;
+            anchorQuat[0] = anchor.orientation.x;
+            anchorQuat[1] = anchor.orientation.y;
+            anchorQuat[2] = anchor.orientation.z;
+            anchorQuat[3] = anchor.orientation.w;
 
             vr.worldInteractive = vrWorldFrameBegin(anchorPos, anchorQuat, vr.worldScale);
             if (vr.worldInteractive != was)
@@ -5429,6 +6591,7 @@ static void vrFrameInner(void)
         if (XR_SUCCEEDED(xrAcquireSwapchainImage(vr.swapchain, &acquireInfo, &imageIndex))
             && XR_SUCCEEDED(xrWaitSwapchainImage(vr.swapchain, &imageWaitInfo)))
         {
+            vrTestDumpFrame();
             vrCopyFrame(imageIndex);
             xrReleaseSwapchainImage(vr.swapchain, &releaseInfo);
 
@@ -5463,6 +6626,16 @@ static void vrFrameInner(void)
                                 ? vr.managerPoseValid
                                 : !(vr.worldInteractive && vr.panelHidden
                                     && !vrKeysActive());
+                bool32 seeThrough = vrHudTransparent();
+
+                if (seeThrough != vr.hudLoggedSeeThrough || vr.frameCount % 600 == 1)
+                {
+                    vr.hudLoggedSeeThrough = seeThrough;
+                    SDL_Log("VR: HUD see-through=%d (world=%d manager=%s briefing=%d hidden=%d)",
+                            (int)seeThrough, (int)vr.worldInteractive,
+                            vrWorldManagerName(), (int)vrWorldSensorsBriefing(),
+                            (int)vr.panelHidden);
+                }
 
                 if (showQuad && vrPoseSubmittable(&vr.quadPose))
                 {
@@ -5470,6 +6643,13 @@ static void vrFrameInner(void)
                     quad.type = XR_TYPE_COMPOSITION_LAYER_QUAD;
                     quad.space = vr.space;
                     quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+                    if (seeThrough)
+                    {
+                        /* the cleared view has alpha 0 and the interface
+                           over it is effectively premultiplied (drawn with
+                           ordinary blending onto transparent black) */
+                        quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+                    }
                     quad.subImage.swapchain = vr.swapchain;
                     quad.subImage.imageRect.extent.width = vr.width;
                     quad.subImage.imageRect.extent.height = vr.height;
@@ -5616,6 +6796,10 @@ void vrShutdown(void)
     if (vr.viewSpace != XR_NULL_HANDLE)
     {
         xrDestroySpace(vr.viewSpace);
+    }
+    if (vr.stageSpace != XR_NULL_HANDLE)
+    {
+        xrDestroySpace(vr.stageSpace);
     }
     if (vr.space != XR_NULL_HANDLE)
     {

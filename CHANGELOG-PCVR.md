@@ -2,9 +2,51 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.7.4"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.8"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.8 — playing it in VR
+From the first headset test: the controls were hard to use, the training's
+Next button and the game menu couldn't be reached, and the battle didn't feel
+like a place. Reworked, and tested against a simulated headset:
+- **The battle sits on a table in front of you**, about waist height and an
+  arm's length away, and stays level with the floor. A faint ring marks the
+  table's edge. It used to float 14 metres away at eye level, tilted with the
+  game camera.
+- **Bridge view**: the battle a few metres out and several times bigger, to
+  stand among the ships. Switch with "Bridge view" / "Table view" on the
+  command wheel.
+- **Grab the battle with the grips.** One hand drags it; both hands move,
+  turn and resize it.
+- **Floating HUD**: the game's interface (training text and its Next button,
+  messages, the game menu, the task bar) is on a large see-through panel in
+  front of you instead of on your left wrist. Only the interface itself
+  catches the laser; you can point at ships through the rest. Build,
+  Research and the other managers open on a large panel in front of you.
+- **Simpler controls**:
+  - Right trigger clicks: HUD buttons, wheel wedges, ships.
+  - B is back/cancel only (holding B to attack is gone; point the trigger
+    at an enemy, or hold A on it, to attack).
+  - Y opens the game menu.
+  - Tap the left trigger and the command wheel opens in front of you and
+    stays open: point at a wedge and pull the right trigger. Holding the
+    trigger and tilting the stick still works.
+  - Hold left X to add to the selection (was the left grip).
+  - Flick the right stick sideways to step through your ships (was grip +
+    stick).
+  - Undo moved to the command wheel.
+- **Wireframe hands** at your controllers (the index finger curls with the
+  trigger; the hand turns orange while gripping), and a ring on the floor
+  under you.
+- The game's mouse cursor no longer hangs in mid-air when you point at the
+  battle.
+- The log now names the controller layout SteamVR picked for each hand
+  ("controller profile ..."). Added layouts for Vive wands, Windows Mixed
+  Reality controllers and a generic fallback.
+- The controls card on the left wrist describes the new scheme.
+- While playing in the headset, the monitor shows only the interface (the
+  battle is drawn for the headset alone).
 
 ## 0.7.4 — review fixes
 From a full review of every change since Unbound 0.14, plus tests on 16:9 and

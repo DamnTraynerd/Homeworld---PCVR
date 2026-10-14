@@ -5420,6 +5420,7 @@ void mrRegionDraw(regionhandle reg)
     udword shiftBits;
     static bool32 mrClearRenderEverything = FALSE;
     sdword index;
+    bool32 hudTransparent = FALSE;          //VR: interface on a see-through HUD
 
     if (singlePlayerGame)
     {
@@ -5518,6 +5519,25 @@ void mrRegionDraw(regionhandle reg)
     }
     rndMainViewRender(mrCamera);
 
+#ifdef HW_ENABLE_VR
+    /* In the headset the battle is drawn in stereo around the player, and
+       this frame becomes a see-through HUD in front of them. Clear the flat
+       view away so only the interface drawn after this point remains. */
+    hudTransparent = vrHudTransparent();
+    if (hudTransparent)
+    {
+        GLboolean hadScissor = glIsEnabled(GL_SCISSOR_TEST);
+
+        glDisable(GL_SCISSOR_TEST);
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        if (hadScissor)
+        {
+            glEnable(GL_SCISSOR_TEST);
+        }
+    }
+#endif
+
     if (feStack[feStackIndex].screen == NULL)
         mouseCursorTextDraw();
 
@@ -5528,7 +5548,7 @@ void mrRegionDraw(regionhandle reg)
     {
         mrTacticalOverlayState(utyCapsLockToggleState());   //make sure we have the right TO state
     }
-    if (mrDrawTactical)
+    if (mrDrawTactical && !hudTransparent)
     {                                                       //need better key mechanism
         rndTextureEnable(FALSE);
         glDisable(GL_TEXTURE_2D);
@@ -5537,8 +5557,11 @@ void mrRegionDraw(regionhandle reg)
         toLegendDraw();                                     //draw legend for overlays
     }
 
+    if (!hudTransparent)                                    //flat-screen overlays: meaningless on the HUD
+    {
     selSelectedDraw();                                      //draw overlays for selected ships, if any
-    if (mrHoldLeft == mrSelectHold)                         //and then draw the current selection progress
+    }
+    if (mrHoldLeft == mrSelectHold && !hudTransparent)      //and then draw the current selection progress
     {
         selSelectingDraw();
         primRectOutline2(&mrSelectionRect, 1, TW_SELECT_BOX_COLOR);

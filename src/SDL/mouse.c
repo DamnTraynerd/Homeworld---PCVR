@@ -7,6 +7,9 @@
 =============================================================================*/
 
 #include "mouse.h"
+#ifdef HW_ENABLE_VR
+#include "vr.h"
+#endif
 
 #include <SDL2/SDL.h>
 
@@ -935,6 +938,12 @@ void mouseDraw(void)
     {
         return;                                             //don't draw mouse if not visible
     }
+#ifdef HW_ENABLE_VR
+    if (vrHudCursorHidden())
+    {
+        return;                         //VR: pointing at the battle, not the HUD
+    }
+#endif
 
     textureMouse = TRUE;
 

@@ -46,6 +46,16 @@ void vrEyeApplyView(void);
    (AutoLOD polygon counts etc.) must only accumulate in the mono pass. */
 bool32 vrEyePassActive(void);
 
+/* TRUE while the in-game interface is shown on a see-through HUD panel: the
+   mono view behind it is cleared to transparent (see mainrgn.c), and screen
+   overlays that only make sense over the flat view are skipped. */
+bool32 vrHudTransparent(void);
+
+/* TRUE when the game's own mouse cursor should not be drawn: on the
+   see-through HUD while no hand is pointing at it, so it does not hang in
+   mid-air where the pointer last left the interface. */
+bool32 vrHudCursorHidden(void);
+
 /* Pixels per degree at the centre of the current eye pass, or 0 outside one. */
 real32 vrEyePixelsPerDegree(void);
 
