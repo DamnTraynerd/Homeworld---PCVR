@@ -43,8 +43,14 @@
     #include <unknwn.h>
     #define XR_USE_PLATFORM_WIN32
     #define XR_USE_GRAPHICS_API_OPENGL
+#elif defined(__linux__)
+    /* Desktop Linux (SteamVR, Monado, WiVRn): GLX, the X11 context SDL makes */
+    #include <X11/Xlib.h>
+    #include <GL/glx.h>
+    #define XR_USE_PLATFORM_XLIB
+    #define XR_USE_GRAPHICS_API_OPENGL
 #else
-    #error "VR is implemented for Android and Windows only"
+    #error "VR is implemented for Android, Windows and Linux only"
 #endif
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
@@ -563,7 +569,7 @@ static bool32 vrCreateSession(void)
     return TRUE;
 }
 
-#else /* _WIN32: desktop OpenGL through WGL */
+#else /* desktop: OpenGL through WGL (Windows) or GLX (Linux) */
 
 /* The desktop loader needs no initialisation. */
 static bool32 vrInitLoader(void)
@@ -602,9 +608,10 @@ static bool32 vrCreateSession(void)
 {
     PFN_xrGetOpenGLGraphicsRequirementsKHR getRequirements = NULL;
     XrGraphicsRequirementsOpenGLKHR requirements;
-    XrGraphicsBindingOpenGLWin32KHR binding;
     XrSessionCreateInfo createInfo;
     XrReferenceSpaceCreateInfo spaceInfo;
+#ifdef _WIN32
+    XrGraphicsBindingOpenGLWin32KHR binding;
     HDC dc = wglGetCurrentDC();
     HGLRC context = wglGetCurrentContext();
 
@@ -613,6 +620,32 @@ static bool32 vrCreateSession(void)
         SDL_Log("VR: no current WGL context");
         return FALSE;
     }
+#else
+    XrGraphicsBindingOpenGLXlibKHR binding;
+    Display* display = glXGetCurrentDisplay();
+    GLXContext context = glXGetCurrentContext();
+    GLXDrawable drawable = glXGetCurrentDrawable();
+    GLXFBConfig* configs = NULL;
+    XVisualInfo* visual = NULL;
+    int configId = 0, configCount = 0;
+    int configAttribs[] = { GLX_FBCONFIG_ID, 0, None };
+
+    if (display == NULL || context == NULL)
+    {
+        SDL_Log("VR: no current GLX context");
+        return FALSE;
+    }
+    /* SDL does not expose the FBConfig; recover it from the context */
+    glXQueryContext(display, context, GLX_FBCONFIG_ID, &configId);
+    configAttribs[1] = configId;
+    configs = glXChooseFBConfig(display, DefaultScreen(display), configAttribs, &configCount);
+    if (configs == NULL || configCount < 1)
+    {
+        SDL_Log("VR: cannot find the GLX FBConfig of the current context");
+        return FALSE;
+    }
+    visual = glXGetVisualFromFBConfig(display, configs[0]);
+#endif
 
     /* Mandatory before session creation */
     VR_CHECK("get xrGetOpenGLGraphicsRequirementsKHR",
@@ -629,9 +662,23 @@ static bool32 vrCreateSession(void)
             XR_VERSION_MINOR(requirements.maxApiVersionSupported));
 
     memset(&binding, 0, sizeof(binding));
+#ifdef _WIN32
     binding.type = XR_TYPE_GRAPHICS_BINDING_OPENGL_WIN32_KHR;
     binding.hDC = dc;
     binding.hGLRC = context;
+#else
+    binding.type = XR_TYPE_GRAPHICS_BINDING_OPENGL_XLIB_KHR;
+    binding.xDisplay = display;
+    binding.visualid = visual != NULL ? (uint32_t)visual->visualid : 0;
+    binding.glxFBConfig = configs[0];
+    binding.glxDrawable = drawable;
+    binding.glxContext = context;
+    if (visual != NULL)
+    {
+        XFree(visual);
+    }
+    XFree(configs);
+#endif
 
     memset(&createInfo, 0, sizeof(createInfo));
     createInfo.type = XR_TYPE_SESSION_CREATE_INFO;
@@ -986,7 +1033,7 @@ static bool32 vrCreateActions(void)
     VR_CHECK("xrSuggestInteractionProfileBindings",
              xrSuggestInteractionProfileBindings(vr.instance, &suggested));
 
-#ifdef _WIN32
+#ifndef HW_VR_GL4ES
     /* PC runtimes can remap Touch bindings onto other controllers, but an
        explicit Index profile is more dependable. The layout is identical
        except that the left hand's X/Y are A/B there. Optional: a runtime that

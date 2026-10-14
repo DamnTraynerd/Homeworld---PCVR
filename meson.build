@@ -184,8 +184,16 @@ if get_option('vr')
 		endif
 		base_deps += [cc.find_library('openxr_loader', dirs: openxr_lib)]
 		c_base_args += ['-I' + openxr_inc]
+	elif host_machine.system() == 'linux'
+		# Desktop Linux VR (SteamVR, Monado, WiVRn): desktop OpenGL through GLX.
+		# The OpenXR loader comes from the system (libopenxr-dev / openxr).
+		base_deps += [dependency('openxr'), dependency('x11')]
+		# optionally newer headers than the system's (the code uses XR 1.1 names)
+		if get_option('openxr_include') != ''
+			c_base_args += ['-I' + get_option('openxr_include')]
+		endif
 	else
-		error('The vr option is implemented for Android and Windows')
+		error('The vr option is implemented for Android, Windows and Linux')
 	endif
 endif
 

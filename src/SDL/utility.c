@@ -931,14 +931,25 @@ void utyOptionsFileWrite(void)
 
     if (home_dir)
     {
+        /* The settings folder may not exist yet (a first run on a fresh
+           machine); create it, since fopen will not. */
         strcpy(ch_buf, home_dir);
-        strcat(ch_buf, "/" CONFIGDIR "/" UTY_CONFIG_FILENAME);
+        strcat(ch_buf, "/" CONFIGDIR);
+        fileMakeDirectory(ch_buf);
+        strcat(ch_buf, "/" UTY_CONFIG_FILENAME);
     }
     else
     {
         strcpy(ch_buf, UTY_CONFIG_FILENAME);
     }
     f = fopen(ch_buf, "wt");
+    if (f == NULL)
+    {
+        /* Every write below would crash on a NULL stream. Losing the
+           settings this once is the lesser problem. */
+        dbgMessagef("utyOptionsFileWrite: cannot write settings to '%s'", ch_buf);
+        return;
+    }
 
     for (index = 0; utyOptionsList[index].name != NULL; index++)
     {
