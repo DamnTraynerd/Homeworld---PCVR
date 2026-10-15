@@ -2,9 +2,20 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.12"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.12.1"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.12.1 — seeing ships far away
+From testing a skirmish against the CPU.
+- **Distant ships get a marker.** A ring sized to the hull shrank to a pixel
+  or two on ships tens of kilometres away, so the enemy was effectively
+  invisible. Now any ship whose ring would be smaller than about a degree
+  gets a fixed-size diamond instead: a filled **red** one for enemies,
+  outlined green / yellow for your own and allied ships.
+- **Easier to see on red backgrounds.** Every ring and marker has a dark
+  edge, enemy marks are brighter and stronger than your own ships', so red
+  still stands out against a red nebula.
 
 ## 0.12 — health bars, movement disc, groups, monitor view
 - **Health bars** like Homeworld's over your selected ships, and over any

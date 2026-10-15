@@ -48,6 +48,7 @@
 #include "prim2d.h"
 #include "prim3d.h"
 #include "render.h"
+#include <stdlib.h>
 #include "Select.h"
 
 extern real32 selShipHealthGreenFactor;
@@ -3904,6 +3905,23 @@ void vrWorldDrawOverlays(void)
         real32 const* vm = (real32 const*)&rndCameraMatrix;
         vector camRight, camUp;
         Node* node;
+        /* test aid (scripted input only): where an enemy is, now and then,
+           so a test can aim at one */
+        static sdword testMode = -1;
+        bool32 testLog;
+        sdword testEnemies = 0;
+        real32 testEnemy[3] = {0.0f, 0.0f, 0.0f};
+        real32 testEnemyDir[2] = {0.0f, 0.0f};
+
+        if (testMode < 0)
+        {
+            testMode = getenv("HW_VR_TEST_INPUT") != NULL;
+        }
+        {
+            static udword testCalls = 0;
+
+            testLog = testMode && (testCalls++ % 40) == 1;
+        }
 
         camRight.x = vm[0]; camRight.y = vm[4]; camRight.z = vm[8];
         camUp.x    = vm[1]; camUp.y    = vm[5]; camUp.z    = vm[9];
@@ -3914,9 +3932,14 @@ void vrWorldDrawOverlays(void)
             SpaceObjRotImpTarg* obj = (SpaceObjRotImpTarg*)listGetStructOfNode(node);
             Ship* ship;
             bool32 hovered;
+            bool32 enemy = FALSE, marker;
             ubyte r, g, b, a;
             real32 radius;
-            sdword seg;
+            sdword seg, pass;
+#define VRW_HALO_V(u, v) \
+    glVertex3f(obj->collInfo.collPosition.x + camRight.x * (u) + camUp.x * (v), \
+               obj->collInfo.collPosition.y + camRight.y * (u) + camUp.y * (v), \
+               obj->collInfo.collPosition.z + camRight.z * (u) + camUp.z * (v))
 
             if (obj->objtype != OBJ_ShipType || (obj->flags & SOF_Dead))
             {
@@ -3941,27 +3964,99 @@ void vrWorldDrawOverlays(void)
                 {
                     continue;
                 }
-                r = 255; g = 70; b = 60;
+                r = 255; g = 50; b = 50;
+                enemy = TRUE;
+                if (testLog)
+                {
+                    vector cam, local;
 
+                    vrwTransformPoint(vrw.lookatFwd, &obj->collInfo.collPosition, &cam);
+                    vrwTransformPoint(vrw.anchorFwd, &cam, &local);
+                    real32 const* p = &obj->collInfo.collPosition.x;
+                    real32 cx = vm[0] * p[0] + vm[4] * p[1] + vm[8] * p[2] + vm[12];
+                    real32 cy = vm[1] * p[0] + vm[5] * p[1] + vm[9] * p[2] + vm[13];
+                    real32 cz = vm[2] * p[0] + vm[6] * p[1] + vm[10] * p[2] + vm[14];
+
+                    testEnemies++;
+                    testEnemy[0] = local.x / vrw.scale;
+                    testEnemy[1] = local.y / vrw.scale;
+                    testEnemy[2] = local.z / vrw.scale;
+                    /* direction from this eye, degrees right and up */
+                    testEnemyDir[0] = (real32)atan2((double)cx, (double)-cz) * 57.2958f;
+                    testEnemyDir[1] = (real32)atan2((double)cy,
+                                       sqrt((double)(cx * cx + cz * cz))) * 57.2958f;
+                }
             }
             hovered = (vrw.ray[0].valid && vrw.ray[0].hover == obj)
                    || (vrw.ray[1].valid && vrw.ray[1].hover == obj)
                    || vrwInBox(obj);
-            a = hovered ? 230 : 90;
             radius = vrwHullRadius(obj) * 1.15f;
-            glColor4ub(r, g, b, a);
-            glBegin(GL_LINE_LOOP);
-            for (seg = 0; seg < 24; seg++)
+            /* PC VR 0.12.1: a ring sized to the hull is a pixel or two on a
+               ship tens of kilometres off, so below a minimum size in the
+               eye the ship gets a fixed-size diamond marker instead. Enemies
+               are drawn stronger than your own ships, and every mark has a
+               dark edge so red still reads against a red nebula. */
             {
-                real32 ang = (real32)seg * (2.0f * PI) / 24.0f;
-                real32 ca = (real32)cos((double)ang) * radius;
-                real32 sa = (real32)sin((double)ang) * radius;
+                real32 depth = -(vm[2] * obj->collInfo.collPosition.x
+                                 + vm[6] * obj->collInfo.collPosition.y
+                                 + vm[10] * obj->collInfo.collPosition.z + vm[14]);
+                real32 minRadius = depth * 0.011f;           //about 1.25 degrees across
 
-                glVertex3f(obj->collInfo.collPosition.x + camRight.x * ca + camUp.x * sa,
-                           obj->collInfo.collPosition.y + camRight.y * ca + camUp.y * sa,
-                           obj->collInfo.collPosition.z + camRight.z * ca + camUp.z * sa);
+                marker = depth > 0.0f && radius < minRadius;
+                if (marker)
+                {
+                    radius = minRadius;
+                }
             }
-            glEnd();
+            a = hovered ? 240
+              : (enemy ? (marker ? 230 : 170)
+                       : (ship->playerowner == universe.curPlayerPtr ? (marker ? 140 : 90)
+                                                                     : (marker ? 190 : 130)));
+            for (pass = 0; pass < 2; pass++)
+            {
+                if (pass == 0)
+                {
+                    glLineWidth(3.5f);
+                    glColor4ub(0, 0, 0, (ubyte)(a * 2 / 3));
+                }
+                else
+                {
+                    glLineWidth(1.6f);
+                    glColor4ub(r, g, b, a);
+                }
+                glBegin(GL_LINE_LOOP);
+                if (marker)
+                {
+                    VRW_HALO_V(0.0f, radius);
+                    VRW_HALO_V(radius, 0.0f);
+                    VRW_HALO_V(0.0f, -radius);
+                    VRW_HALO_V(-radius, 0.0f);
+                }
+                else
+                {
+                    for (seg = 0; seg < 24; seg++)
+                    {
+                        real32 ang = (real32)seg * (2.0f * PI) / 24.0f;
+
+                        VRW_HALO_V((real32)cos((double)ang) * radius,
+                                   (real32)sin((double)ang) * radius);
+                    }
+                }
+                glEnd();
+            }
+            glLineWidth(1.0f);
+            if (marker && enemy)
+            {
+                real32 dot = radius * 0.35f;
+
+                glColor4ub(r, g, b, a);
+                glBegin(GL_QUADS);
+                VRW_HALO_V(0.0f, dot);
+                VRW_HALO_V(dot, 0.0f);
+                VRW_HALO_V(0.0f, -dot);
+                VRW_HALO_V(-dot, 0.0f);
+                glEnd();
+            }
 
             /* PC VR 0.12: Homeworld's health bar, over every selected ship
                and over whatever a beam is on - green, yellow, red as the
@@ -4019,6 +4114,14 @@ void vrWorldDrawOverlays(void)
                 glEnd();
 #undef VRW_BAR_V
             }
+        }
+#undef VRW_HALO_V
+        if (testLog)
+        {
+            SDL_Log("VRTEST enemies=%d one at local (%.2f %.2f %.2f), "
+                    "%.0f deg right %.0f deg up of this eye",
+                    (int)testEnemies, testEnemy[0], testEnemy[1], testEnemy[2],
+                    testEnemyDir[0], testEnemyDir[1]);
         }
     }
 
