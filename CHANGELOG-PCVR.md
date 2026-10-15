@@ -2,9 +2,32 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.10.2"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.11"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.11 — boxes, a tablet and settings
+- **Attack box**: hold **X** (right controller) for half a second, then
+  drag. A red box opens from where you were pointing; every enemy inside it
+  lights up, and letting go sends your selected ships to attack them all.
+  A quick tap of X attacks just the ship you point at. (On controllers
+  without that button, B does the same when there is nothing to cancel.)
+- **Select box**: hold the trigger on empty space for half a second, then
+  drag a green box; letting go selects your ships inside it (hold the left
+  grip or d-pad left to add to the selection). A quick pull on empty space
+  clears the selection. This replaces the old "sweep the laser" selection.
+- **One tablet in the left hand** with four tabs: **Ships** (the selected
+  ships list), **Fleet** (fleet status and objectives), **Controls** (what
+  every button does) and **Settings**. The backwards card on the right
+  wrist is gone. The tablet flips to Ships when you select something and to
+  Fleet when you clear the selection.
+- **Settings** (remembered between games): smooth or 30-degree step
+  turning, turn speed, glide speed, zoom speed, laser snap (how much the
+  laser helps you hit small ships), view range and the floating HUD.
+- **Faster**: the game no longer draws the whole battle a third time for
+  the desktop window, which nobody sees while the headset is on. (The
+  desktop mirror shows a black background in battle as a result.)
+- Old code for the removed table view, grabbing and wrist cards cleaned out.
 
 ## 0.10.2 — fixes from testing the first campaign mission
 - Cutscenes no longer hang two black letterbox bars, or a black screen

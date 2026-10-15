@@ -210,12 +210,13 @@ void alodSetPolys(udword polys)
 void alodIncPolys(udword polys)
 {
 #ifdef HW_ENABLE_VR
-    /* the VR eye passes re-render the world; only the mono pass may feed
-       the poly budget or auto-LOD oscillates between detail levels */
+    /* the VR eye passes re-render the world; only one pass a frame may feed
+       the poly budget or auto-LOD oscillates between detail levels (the
+       mono pass, or the left eye when the mono world render is skipped) */
     {
-        extern bool32 vrEyePassActive(void);
+        extern bool32 vrLodCountingPass(void);
 
-        if (vrEyePassActive())
+        if (!vrLodCountingPass())
         {
             return;
         }

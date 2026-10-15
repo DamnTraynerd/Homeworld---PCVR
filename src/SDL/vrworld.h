@@ -100,6 +100,14 @@ bool32 vrWorldTargetSweepCommit(void);
 void   vrWorldTargetSweepCancel(void);
 sdword vrWorldTargetSweepCount(void);
 
+/* PC VR 0.11 band box. eye and axes (right, up, forward) in LOCAL metres;
+   rect = min x, min y, max x, max y as view tangents. Update returns how
+   many ships it holds; commit selects them or attacks them. */
+sdword vrWorldBoxUpdate(bool32 attack, real32 const eye[3],
+                        real32 const axes[3][3], real32 const rect[4]);
+bool32 vrWorldBoxCommit(sdword hand, bool32 additive);
+void   vrWorldBoxCancel(void);
+
 /* Context order with the hand's hovered target: attack enemy, harvest
    resource, dock at friendly. Returns TRUE if an order was issued. */
 vrworldintent vrWorldContextIntent(sdword hand);
@@ -241,6 +249,10 @@ bool32 vrWorldManagerPanelAnchor(real32 outPosMetres[3], real32* outRadiusMetres
 /* TRUE while a full-screen manager is open (panel should own the pointer) */
 bool32 vrWorldManagerActive(void);
 
+/* Aim assist: how far off a ship the beam may point and still pick it,
+   as the tangent of the half-angle (0 = only a true hit). */
+void   vrWorldSetAimAssist(real32 coneTan);
+
 /* PC VR 0.10 navigation and moves. */
 bool32 vrWorldMoveSnapped(void);
 real32 vrWorldMoveHeight(void);
@@ -344,9 +356,7 @@ typedef enum
     /* PC VR: cycle the view-distance preset (how far ships are drawn) */
     VRW_CMD_VIEW_DISTANCE,
 
-    /* PC VR: switch between the table and bridge views, and show or hide
-       the floating HUD. Handled by the OpenXR layer. */
-    VRW_CMD_VIEW_MODE,
+    /* PC VR: show or hide the floating HUD. Handled by the OpenXR layer. */
     VRW_CMD_HUD,
     /* PC VR: pause / resume (the P key) */
     VRW_CMD_PAUSE,

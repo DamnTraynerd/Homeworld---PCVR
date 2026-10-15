@@ -56,6 +56,12 @@ bool32 vrHudTransparent(void);
    mid-air where the pointer last left the interface. */
 bool32 vrHudCursorHidden(void);
 
+/* PC VR 0.11: TRUE in the mono pass when its world render is not needed
+   (the eyes draw the world; the HUD is see-through), and TRUE in the one
+   pass per frame that feeds auto-LOD its polygon count. */
+bool32 vrMonoWorldSkipped(void);
+bool32 vrLodCountingPass(void);
+
 /* Pixels per degree at the centre of the current eye pass, or 0 outside one. */
 real32 vrEyePixelsPerDegree(void);
 

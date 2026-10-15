@@ -81,7 +81,7 @@ extern bool32 gameIsRunning;                                //Globals.c
    beam picks up anything within about 2.6 degrees. Ranking stays by angle,
    so the ship you point most directly at still wins over a nearby bigger
    one; only the reach of the cone grew. */
-#define VRW_PICK_CONE_TAN  0.045f
+#define VRW_PICK_CONE_TAN  0.045f   /* default; the Laser snap setting changes it */
 #define VRW_PICK_CONE_MAX  1500.0f  /* cap distant-target assistance */
 #define VRW_SWEEP_CONE_TAN 0.070f   /* ~4 degree brush: sweeping paints over
                                        a group rather than threading between
@@ -190,6 +190,10 @@ static struct {
     sdword  sweepTrailCount;
     real32  sweepReach;                     /* how far down the ray to draw */
 
+    /* PC VR 0.11: band box (select or attack), drawn from the eyes */
+    bool32  boxActive;
+    bool32  boxAttack;
+
     /* attack target sweep, during an order preview */
     bool32  targetSweepActive;
     bool32  targetSweepPainting;    /* the trigger is down: brush is live */
@@ -215,6 +219,8 @@ static struct {
     void*   freeEntry;
     void*   freeFirstShip;
     sdword  freeShipCount;
+    real32  pickConeTan;            /* aim assist reach, tan of the half-angle */
+    bool32  pickConeSet;
     real32  cursorDist;             /* depth along the ray, game units */
     bool32  cursorManual;           /* stick has overridden the auto depth */
 
@@ -382,6 +388,12 @@ udword vrWorldGameCameraAge(void)
    and then clash with the real definitions. */
 static Camera* vrwActualCamera(void);
 static Camera* vrwRememberCamera(void);
+
+void vrWorldSetAimAssist(real32 coneTan)
+{
+    vrw.pickConeTan = coneTan >= 0.0f ? coneTan : 0.0f;
+    vrw.pickConeSet = TRUE;
+}
 
 bool32 vrWorldFrameBegin(real32 const anchorPos[3], real32 const anchorQuat[4], real32 scale)
 {
@@ -723,7 +735,6 @@ bool32 vrWorldCommandEnabled(vrworldcommand cmd, sdword arg)
         case VRW_CMD_GROUP_STORE:
             return selSelected.numShips > 0;
         case VRW_CMD_VIEW_DISTANCE:
-        case VRW_CMD_VIEW_MODE:
         case VRW_CMD_HUD:
         case VRW_CMD_PAUSE:
             return TRUE;
@@ -1255,7 +1266,7 @@ static SpaceObjRotImpTarg* vrwPick(vrwray const* ray, bool32 selectableOnly,
         {
             margin = VRW_PICK_MARGIN_MAX;
         }
-        assist = tCentre * VRW_PICK_CONE_TAN;
+        assist = tCentre * (vrw.pickConeSet ? vrw.pickConeTan : VRW_PICK_CONE_TAN);
         if (assist > VRW_PICK_CONE_MAX)
         {
             assist = VRW_PICK_CONE_MAX;
@@ -1458,7 +1469,7 @@ static blob* vrwSensorsPick(vrwray const* ray, SpaceObjRotImpTarg** outShip,
             /* The map draws ships as points, so there is no hull on screen
                to aim at and the pick has to be a cone about the beam. */
             radius = vrwHullRadius(targ);
-            radius += tc * VRW_PICK_CONE_TAN;
+            radius += tc * VRW_PICK_CONE_TAN;     /* map dots: always assisted */
             dSqr = vecMagnitudeSquared(toObj) - tc * tc;
             if (radius * radius - dSqr < 0.0f)
             {
@@ -2036,6 +2047,123 @@ void vrWorldTargetSweepCancel(void)
     vrw.targetSweepActive = FALSE;
     vrw.targetSweepPainting = FALSE;
     vrw.targetSweep.numTargets = 0;
+}
+
+/* PC VR 0.11: the band box. vr.c owns the geometry - a rectangle of view
+   tangents in a frame fixed to the head when the box started - and this
+   gathers what lies inside it, as seen from the eye. That is the desktop
+   band-box exactly: a frustum, so depth does not matter. */
+static bool32 vrwBoxContains(SpaceObjRotImpTarg const* obj, real32 const eye[3],
+                             real32 const axes[3][3], real32 const rect[4])
+{
+    vector cam, local;
+    real32 q[3], x, y, z;
+
+    vrwTransformPoint(vrw.lookatFwd, &obj->collInfo.collPosition, &cam);
+    vrwTransformPoint(vrw.anchorFwd, &cam, &local);
+    q[0] = local.x / vrw.scale - eye[0];
+    q[1] = local.y / vrw.scale - eye[1];
+    q[2] = local.z / vrw.scale - eye[2];
+    z = q[0] * axes[2][0] + q[1] * axes[2][1] + q[2] * axes[2][2];
+    if (!(z > 0.01f))
+    {
+        return FALSE;
+    }
+    x = (q[0] * axes[0][0] + q[1] * axes[0][1] + q[2] * axes[0][2]) / z;
+    y = (q[0] * axes[1][0] + q[1] * axes[1][1] + q[2] * axes[1][2]) / z;
+    return x >= rect[0] && x <= rect[2] && y >= rect[1] && y <= rect[3];
+}
+
+sdword vrWorldBoxUpdate(bool32 attack, real32 const eye[3],
+                        real32 const axes[3][3], real32 const rect[4])
+{
+    Node* node;
+
+    vrw.boxActive = vrw.worldValid && vrw.scale > 0.0f;
+    vrw.boxAttack = attack;
+    vrw.sweepPreview.numShips = 0;
+    vrw.targetSweep.numTargets = 0;
+    if (!vrw.boxActive)
+    {
+        return 0;
+    }
+    for (node = universe.RenderList.head; node != NULL; node = node->next)
+    {
+        SpaceObjRotImpTarg* obj = (SpaceObjRotImpTarg*)listGetStructOfNode(node);
+
+        if (attack)
+        {
+            if (vrw.targetSweep.numTargets >= VRW_MAX_SWEEP_TARGETS)
+            {
+                break;
+            }
+            if (vrwAttackable(obj) && obj->objtype == OBJ_ShipType
+                && vrwBoxContains(obj, eye, axes, rect))
+            {
+                vrw.targetSweep.TargetPtr[vrw.targetSweep.numTargets++] = obj;
+            }
+        }
+        else
+        {
+            if (vrw.sweepPreview.numShips >= COMMAND_MAX_SHIPS)
+            {
+                break;
+            }
+            if (vrwPlayerShipSelectable(obj) && vrwBoxContains(obj, eye, axes, rect))
+            {
+                vrw.sweepPreview.ShipPtr[vrw.sweepPreview.numShips++] = (Ship*)obj;
+            }
+        }
+    }
+    return attack ? vrw.targetSweep.numTargets : vrw.sweepPreview.numShips;
+}
+
+bool32 vrWorldBoxCommit(sdword hand, bool32 additive)
+{
+    bool32 issued;
+
+    if (!vrw.boxActive)
+    {
+        return FALSE;
+    }
+    vrw.boxActive = FALSE;
+    if (vrw.boxAttack)
+    {
+        vrw.targetSweepActive = TRUE;
+        issued = vrWorldTargetSweepCommit();
+        SDL_Log("VR: attack box issued=%d", (int)issued);
+        return issued;
+    }
+    vrw.sweepActive = TRUE;
+    vrw.sweepHand = hand;
+    return vrWorldSweepCommit(hand, additive);
+}
+
+void vrWorldBoxCancel(void)
+{
+    vrw.boxActive = FALSE;
+    vrw.sweepPreview.numShips = 0;
+    vrw.targetSweep.numTargets = 0;
+}
+
+static bool32 vrwInBox(SpaceObjRotImpTarg const* obj)
+{
+    sdword i;
+
+    if (!vrw.boxActive)
+    {
+        return FALSE;
+    }
+    if (vrw.boxAttack)
+    {
+        for (i = 0; i < vrw.targetSweep.numTargets; i++)
+        {
+            if (vrw.targetSweep.TargetPtr[i] == obj) return TRUE;
+        }
+        return FALSE;
+    }
+    return selShipInSelection(vrw.sweepPreview.ShipPtr, vrw.sweepPreview.numShips,
+                              (Ship*)obj);
 }
 
 void vrWorldSweepCancel(void)
@@ -3751,8 +3879,9 @@ void vrWorldDrawOverlays(void)
                 r = 255; g = 70; b = 60;
             }
             hovered = (vrw.ray[0].valid && vrw.ray[0].hover == obj)
-                   || (vrw.ray[1].valid && vrw.ray[1].hover == obj);
-            a = hovered ? 200 : 90;
+                   || (vrw.ray[1].valid && vrw.ray[1].hover == obj)
+                   || vrwInBox(obj);
+            a = hovered ? 230 : 90;
             radius = vrwHullRadius(obj) * 1.15f;
             glColor4ub(r, g, b, a);
             glBegin(GL_LINE_LOOP);

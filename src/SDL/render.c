@@ -2575,6 +2575,14 @@ void rndMainViewRenderFunction(Camera *camera)
         }
         vrDebugRenderPass((real32 const*)&rndCameraMatrix,
                           (real32 const*)&rndProjectionMatrix, eye, lookat);
+        //PC VR 0.11: the mono world is never seen behind a see-through HUD
+        //(the eye passes draw it), so stop here: the camera is captured
+        if (vrMonoWorldSkipped())
+        {
+            rndPreObjectCallback = rndPostObjectCallback = NULL;
+            primModeSet2();
+            return;
+        }
     }
 #endif
 
@@ -2688,6 +2696,9 @@ void rndMainViewRenderFunction(Camera *camera)
 #endif //PIE_MOVE_NEARTO
 
     trailsRendered = shipTrails = 0;
+#ifdef HW_ENABLE_VR
+    if (vrLodCountingPass())
+#endif
     alodSetPolys(0);
 
     objnode = universe.RenderList.head;
@@ -3347,6 +3358,9 @@ renderDefault:
     //hyperspace
     hsStaticRender();
 
+#ifdef HW_ENABLE_VR
+    if (vrLodCountingPass())
+#endif
     alodAdjustScaleFactor();
 
     nebRender();
