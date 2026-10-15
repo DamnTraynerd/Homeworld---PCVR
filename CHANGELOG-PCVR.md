@@ -2,9 +2,27 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.12.1"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.12.2"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.12.2 — only see what your sensors see
+- **Undetected enemies stay hidden.** The longer view range (6x by default)
+  was drawing enemy ships far beyond what Homeworld ever showed - in a
+  skirmish, the CPU's base 50 km away was visible from the first second.
+  Now, past the original game's drawing distance, an enemy ship only
+  appears when your sensors have found it: it is in the same area as one
+  of your (or an ally's) ships or probes, or you have the Sensors Array
+  and it isn't cloaked - the same rule as the sensor map. Hidden enemies
+  get no marker or health bar and can't be aimed at, boxed or jumped to.
+  Your own ships, allies and scenery keep the longer range.
+- **Your sensor coverage in the sensor view.** Areas your ships and probes
+  can see are shaded green with a green outline; clusters known only
+  through the Sensors Array stay blue. Anything outside the green is
+  unknown space.
+- **Proximity Sensor range.** Each of your Proximity Sensors shows a
+  cyan ring at its detection range, in both the normal and sensor views.
+  (Probes see the area they're in, which the green shading shows.)
 
 ## 0.12.1 — seeing ships far away
 From testing a skirmish against the CPU.

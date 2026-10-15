@@ -16,6 +16,7 @@
 #include "AITrack.h"
 #include "Alliance.h"
 #include "Battle.h"
+#include "Blobs.h"
 #include "Bounties.h"
 #include "Clamp.h"
 #include "Collision.h"
@@ -7021,6 +7022,35 @@ void univUpdateMinorRenderList()
     listVerify(&universe.RenderList);
 }
 
+/* PC VR: the longer view distance (RENDER_VIEW_DISTANCE_SCALE) draws ships
+   further out than the original game ever did, which would show enemies
+   your sensors have not found. Past the original distance an enemy ship is
+   only drawn when the sensors manager would show it too: it shares a blob
+   with one of your (or an ally's) ships or probes, or you have the sensor
+   array and it is not cloaked. Everything else - your ships, allies,
+   scenery - keeps the longer range. Within the original distance nothing
+   changes. */
+static bool32 univFarShipUndetected(Ship *ship)
+{
+    Player *me = universe.curPlayerPtr;
+    blob *b;
+
+    if (me == NULL || nisIsRunning || allianceIsShipAlly(ship, me))
+    {
+        return FALSE;
+    }
+    if (me->sensorLevel == 2 && !bitTest(ship->flags, SOF_Cloaked))
+    {
+        return FALSE;
+    }
+    b = ship->collMyBlob;
+    if (b != NULL && bitTest(b->flags, BTF_Explored | BTF_ProbeDroid))
+    {
+        return FALSE;
+    }
+    return TRUE;
+}
+
 /*-----------------------------------------------------------------------------
     Name        : univUpdateRenderList
     Description : updates the render list
@@ -7105,7 +7135,8 @@ void univUpdateRenderList()
                     limit = limits[(sdword)shipclass];
                 }
 
-                if ((distsqr < limit * limitScaleSqr) && !(obj->flags & SOF_Hide))
+                if ((distsqr < limit * limitScaleSqr) && !(obj->flags & SOF_Hide)
+                    && (distsqr < limit || !univFarShipUndetected((Ship *)obj)))
                 {
                     vecSub(obj->cameraDistanceVector, eyeposition, obj->posinfo.position);
                     obj->cameraDistanceSquared = vecMagnitudeSquared(obj->cameraDistanceVector);

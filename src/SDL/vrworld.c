@@ -50,6 +50,7 @@
 #include "render.h"
 #include <stdlib.h>
 #include "Select.h"
+#include "ProximitySensor.h"
 
 extern real32 selShipHealthGreenFactor;
 extern real32 selShipHealthYellowFactor;
@@ -128,6 +129,8 @@ extern bool32 gameIsRunning;                                //Globals.c
 /* Sensor blob shells in the hologram. Dimmer than the map's, because there
    they sit on a black screen and here they are drawn over a lit battle. */
 #define VRW_SENSOR_BLOB_COLOR colRGB(90, 120, 220)
+#define VRW_SENSOR_COVER_COLOR colRGB(70, 200, 110)  /* space your sensors cover */
+#define VRW_PROX_RING_COLOR    colRGB(90, 220, 235)  /* Proximity Sensor range */
 #define VRW_SENSOR_GLOW_ALPHA    110    /* additive, so this goes a long way */
 #define VRW_SENSOR_GLOW_SEGMENTS 20
 /* How much of the room the battlespace is scaled into when the sensor view
@@ -3834,6 +3837,62 @@ bool32 vrWorldJump(sdword hand)
 /*-----------------------------------------------------------------------------
     Overlays (drawn per eye in game-world space)
 ----------------------------------------------------------------------------*/
+/* PC VR 0.12.2: a Proximity Sensor's real detection range, as a level ring
+   around each of yours - the one sensor in the game with a fixed radius
+   (everything else sees the cluster it is in, shown in the sensor view). */
+static void vrwProximityRingsDraw(void)
+{
+    Node* node;
+
+    if (universe.curPlayerPtr == NULL)
+    {
+        return;
+    }
+    for (node = universe.ShipList.head; node != NULL; node = node->next)
+    {
+        Ship* ship = (Ship*)listGetStructOfNode(node);
+        ProximitySensorStatics* stat;
+        real32 r;
+        sdword seg, pass;
+
+        if (ship->shiptype != ProximitySensor || ship->playerowner != universe.curPlayerPtr
+            || (ship->flags & (SOF_Dead | SOF_Hide)) || ship->staticinfo == NULL)
+        {
+            continue;
+        }
+        stat = (ProximitySensorStatics*)ship->staticinfo->custstatinfo;
+        if (stat == NULL || !(stat->SearchRadius > 0.0f))
+        {
+            continue;
+        }
+        r = stat->SearchRadius;
+        for (pass = 0; pass < 2; pass++)
+        {
+            glLineWidth(pass == 0 ? 3.0f : 1.5f);
+            if (pass == 0)
+            {
+                glColor4ub(0, 0, 0, 90);
+            }
+            else
+            {
+                glColor4ub(colRed(VRW_PROX_RING_COLOR), colGreen(VRW_PROX_RING_COLOR),
+                           colBlue(VRW_PROX_RING_COLOR), 150);
+            }
+            glBegin(GL_LINE_LOOP);
+            for (seg = 0; seg < 72; seg++)
+            {
+                real32 a = (real32)seg * (2.0f * PI) / 72.0f;
+
+                glVertex3f(ship->posinfo.position.x + (real32)cos((double)a) * r,
+                           ship->posinfo.position.y + (real32)sin((double)a) * r,
+                           ship->posinfo.position.z);
+            }
+            glEnd();
+        }
+        glLineWidth(1.0f);
+    }
+}
+
 void vrWorldDrawOverlays(void)
 {
     sdword hand, i;
@@ -4116,6 +4175,7 @@ void vrWorldDrawOverlays(void)
             }
         }
 #undef VRW_HALO_V
+        vrwProximityRingsDraw();
         if (testLog)
         {
             SDL_Log("VRTEST enemies=%d one at local (%.2f %.2f %.2f), "
@@ -4184,7 +4244,12 @@ void vrWorldDrawOverlays(void)
             {
                 continue;
             }
-            c = (thisBlob == hovered) ? colWhite : VRW_SENSOR_BLOB_COLOR;
+            /* PC VR 0.12.2: green where your own ships or probes are - the
+               space your sensors cover - and the usual blue for clusters
+               seen only through the sensor array */
+            c = (thisBlob == hovered) ? colWhite
+              : (thisBlob->flags & (BTF_Explored | BTF_ProbeDroid))
+                ? VRW_SENSOR_COVER_COLOR : VRW_SENSOR_BLOB_COLOR;
 
             /* Camera-facing disc, bright at the centre and transparent at the
                rim, which is what the map's filled blob reads as. A real
@@ -4210,6 +4275,34 @@ void vrWorldDrawOverlays(void)
             glEnd();
         }
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+        /* the edge of your coverage: a thin green rim on every covered
+           cluster, so where you can see ends is a line, not a fade */
+        for (node = universe.collBlobList.head; node != NULL; node = node->next)
+        {
+            blob* thisBlob = (blob*)listGetStructOfNode(node);
+            sdword seg;
+
+            if (!(thisBlob->flags & (BTF_Explored | BTF_ProbeDroid)))
+            {
+                continue;
+            }
+            glColor4ub(colRed(VRW_SENSOR_COVER_COLOR), colGreen(VRW_SENSOR_COVER_COLOR),
+                       colBlue(VRW_SENSOR_COVER_COLOR), 150);
+            glBegin(GL_LINE_LOOP);
+            for (seg = 0; seg < 40; seg++)
+            {
+                real32 a = (real32)seg * (2.0f * PI) / 40.0f;
+                real32 ca = (real32)cos((double)a) * thisBlob->radius;
+                real32 sa = (real32)sin((double)a) * thisBlob->radius;
+
+                glVertex3f(thisBlob->centre.x + camRight.x * ca + camUp.x * sa,
+                           thisBlob->centre.y + camRight.y * ca + camUp.y * sa,
+                           thisBlob->centre.z + camRight.z * ca + camUp.z * sa);
+            }
+            glEnd();
+        }
+        vrwProximityRingsDraw();
 
         /* Pings. These are how the game points at things - the objectives
            the first mission tells you to destroy, where a battle has broken
@@ -4314,7 +4407,10 @@ void vrWorldDrawOverlays(void)
             }
             else
             {
-                smBlobSphereDraw(thisBlob, VRW_SENSOR_BLOB_COLOR, 60, 10);
+                smBlobSphereDraw(thisBlob,
+                                 (thisBlob->flags & (BTF_Explored | BTF_ProbeDroid))
+                                 ? VRW_SENSOR_COVER_COLOR : VRW_SENSOR_BLOB_COLOR,
+                                 60, 10);
             }
 
             /* The fleet. Pulled back this far the ships are sub-pixel as
