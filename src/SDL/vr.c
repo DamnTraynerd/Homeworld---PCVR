@@ -8177,7 +8177,20 @@ static void vrFrameInner(void)
             /* stereo world behind the UI screen (in-game only; the window
                framebuffer is reused per eye, which is why the quad blit
                above must happen first) */
-            if (vrRenderEyes(frameState.predictedDisplayTime))
+            /* test aid: HW_VR_TEST_EYE_EVERY=n draws the eyes only every
+               nth frame, so the simulated game runs faster on the software
+               renderer (scripted input only) */
+            static sdword testEyeEvery = -1;
+
+            if (testEyeEvery < 0)
+            {
+                char const* every = getenv("HW_VR_TEST_EYE_EVERY");
+
+                testEyeEvery = (vrTest.active && every != NULL) ? atoi(every) : 1;
+                testEyeEvery = testEyeEvery < 1 ? 1 : testEyeEvery;
+            }
+            if ((testEyeEvery == 1 || vr.frameCount % (udword)testEyeEvery == 0)
+                && vrRenderEyes(frameState.predictedDisplayTime))
             {
                 layers[layerCount++] = (XrCompositionLayerBaseHeader const*)&vr.projLayer;
             }

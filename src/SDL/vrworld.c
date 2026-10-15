@@ -3942,6 +3942,7 @@ void vrWorldDrawOverlays(void)
                     continue;
                 }
                 r = 255; g = 70; b = 60;
+
             }
             hovered = (vrw.ray[0].valid && vrw.ray[0].hover == obj)
                    || (vrw.ray[1].valid && vrw.ray[1].hover == obj)
