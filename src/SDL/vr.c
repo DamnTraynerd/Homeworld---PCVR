@@ -110,8 +110,14 @@
    controls, settings) replaces the two wrist cards */
 #define VR_CARD_TABLET     0
 #define VR_CARD_SHIPS      VR_CARD_TABLET
-#define VR_CARD_WHEEL      1    /* last, so it composites over the tablet */
-#define VR_CARD_COUNT      2
+#define VR_CARD_KEYS_L     1    /* PC VR 0.13: button map beside each controller */
+#define VR_CARD_KEYS_R     2
+#define VR_CARD_WHEEL      3    /* last, so it composites over the tablet */
+#define VR_CARD_COUNT      4
+#define VR_KEYS_WIN_W      340
+#define VR_KEYS_WIN_H      200
+#define VR_KEYS_WIDTH      0.17f
+#define VR_TABLET_FAINT    0.35f /* tablet opacity when not in use (PC VR 0.13) */
 
 /* Command wheel. Fixed slots, always the same count, never reordered and
    never hidden when unavailable - direction is what makes a radial memorable,
@@ -485,6 +491,9 @@ typedef struct {
     XrTime       groupsPressTime;
     bool32       groupsHoldDone;
     sdword       lastGroup;
+    bool32       tabletLooked;      /* the head is facing the tablet */
+    real32       tabletFade;        /* 1 solid .. VR_TABLET_FAINT */
+    Uint32       noticeUntilMs;     /* "Orders unavailable" shown until */
     unsigned int eyeDepth[VR_EYE_COUNT];
     /* Optional multisampling: each eye renders into eyeMsaaFbo and is
        resolved into the swapchain image through eyeFbo. eyeSamples is 0 when
@@ -2693,6 +2702,54 @@ static void vrDrawPausedBanner(void)
     glFlush();
 }
 
+/* PC VR 0.13: "Orders unavailable" for a couple of seconds after an order
+   was refused because orders are locked, so the button does not just seem
+   broken. Sits under where the PAUSED banner goes. */
+static void vrDrawNoticeBanner(void)
+{
+    bool32 const wasPrimMode = primModeEnabled;
+    fonthandle previousFont;
+    rectangle r;
+    char line[160];
+    char const* title = "Orders unavailable";
+    sdword cx = MAIN_WindowWidth / 2;
+    sdword lineHeight;
+
+    if (vrWorldTakeOrdersRefused() && vr.worldInteractive)
+    {
+        if (SDL_GetTicks() >= vr.noticeUntilMs)
+        {
+            vrHapticPulse(VR_HAND_RIGHT, 0.25f, 18000000);
+            vrHapticPulse(VR_HAND_LEFT, 0.25f, 18000000);
+        }
+        vr.noticeUntilMs = SDL_GetTicks() + (vrTest.active ? 30000u : 2500u);
+        SDL_Log("VR: order refused - %s", vrWorldOrdersLockReason());
+    }
+    if (!vr.worldInteractive || SDL_GetTicks() >= vr.noticeUntilMs
+        || vrWorldManagerActive())
+    {
+        return;
+    }
+    snprintf(line, sizeof(line), "%s", vrWorldOrdersLockReason());
+    primModeSet2();
+    previousFont = fontMakeCurrent(vrCardFont());
+    lineHeight = fontHeight("Ay");
+    r.x0 = cx - 190; r.x1 = cx + 190;
+    r.y0 = 150; r.y1 = r.y0 + lineHeight * 2 + 18;
+    primRectSolid2(&r, colRGB(14, 22, 32));
+    primRectOutline2(&r, 2, colRGB(255, 110, 90));
+    fontPrint(cx - fontWidth((char*)title) / 2, r.y0 + 6, colRGB(255, 150, 120),
+              (char*)title);
+    fontPrint(cx - fontWidth(line) / 2, r.y0 + 10 + lineHeight,
+              colRGB(210, 225, 235), line);
+    fontMakeCurrent(previousFont);
+    if (!wasPrimMode)
+    {
+        primModeClear2();
+    }
+    glFlush();
+}
+
 /* Bright border around the panel while a manager owns the screen. On device
    this separates the two ways a manager can look wrong: no border means the
    quad is not where the user is looking (or was not submitted), a border
@@ -2737,6 +2794,9 @@ static void vrCardInit(void)
     vr.card[VR_CARD_WHEEL].winWidth = VR_WHEEL_WIN_W;
     vr.card[VR_CARD_WHEEL].winHeight = VR_WHEEL_WIN_H;
     vr.card[VR_CARD_WHEEL].widthMetres = VR_WHEEL_WIDTH;
+    vr.card[VR_CARD_KEYS_L].winWidth = vr.card[VR_CARD_KEYS_R].winWidth = VR_KEYS_WIN_W;
+    vr.card[VR_CARD_KEYS_L].winHeight = vr.card[VR_CARD_KEYS_R].winHeight = VR_KEYS_WIN_H;
+    vr.card[VR_CARD_KEYS_L].widthMetres = vr.card[VR_CARD_KEYS_R].widthMetres = VR_KEYS_WIDTH;
     vr.wheelSlot = -1;
 }
 
@@ -3773,7 +3833,8 @@ static void vrShipListLayout(vrcard const* card, bool32 draw)   /* Ships tab */
 #define VR_SET_RANGE       5
 #define VR_SET_HUD         6
 #define VR_SET_MIRROR      7
-#define VR_SET_COUNT       8
+#define VR_SET_LABELS      8
+#define VR_SET_COUNT       9
 
 typedef struct {
     char const* key;            /* in vrsettings.cfg */
@@ -3792,6 +3853,7 @@ static vrsettingdef const vrSettingDefs[VR_SET_COUNT] = {
     { "range",       "View range",   3, 1, { "3x", "6x", "10x" } },
     { "hud",         "Floating HUD", 2, 0, { "Shown", "Hidden" } },
     { "monitor",     "Monitor shows", 2, 1, { "Interface", "Headset view" } },
+    { "labels",      "Button labels", 3, 0, { "When looking", "Always", "Off" } },
 };
 
 static sdword vrSettings[VR_SET_COUNT];
@@ -4183,6 +4245,103 @@ static bool32 vrUpdateShipList(XrTime time, bool32 triggerPressed, real32 stickY
     return TRUE;
 }
 
+/* PC VR 0.13: the button map. A small card beside each controller with a
+   drawing of its buttons and what each one does, shown when you turn the
+   controller to look at it (or always, or never - Settings). */
+static void vrKeysButton(sdword x, sdword y, char const* glyph, bool32 round)
+{
+    rectangle r;
+
+    r.x0 = x - 11; r.y0 = y - 11; r.x1 = x + 11; r.y1 = y + 11;
+    if (round)
+    {
+        primCircleSolid2(x, y, 13, 16, colRGB(150, 210, 240));
+        primCircleSolid2(x, y, 11, 16, colRGB(30, 52, 72));
+    }
+    else
+    {
+        primRectSolid2(&r, colRGB(40, 70, 95));
+        primRectOutline2(&r, 1, colRGB(150, 210, 240));
+    }
+    fontPrint(x - fontWidth((char*)glyph) / 2, y - fontHeight((char*)glyph) / 2,
+              colRGB(255, 238, 165), (char*)glyph);
+}
+
+static void vrKeysLabel(sdword x, sdword y, char const* key, char const* what)
+{
+    fontPrint(x, y, colRGB(255, 205, 110), (char*)key);
+    fontPrint(x + 26, y, colRGB(215, 228, 238), (char*)what);
+}
+
+static void vrCardDrawKeys(vrcard const* card, uword hand)
+{
+    bool32 frame = vr.pauseOnDpad;                          //Steam Frame layout
+    sdword lh = fontHeight("Ay");
+    sdword cx = 46, cy = 96, lx = 104;
+
+    (void)card;
+    if (lh <= 0)
+    {
+        lh = 12;
+    }
+    fontPrint(8, 6, colRGB(120, 230, 255),
+              hand == VR_HAND_RIGHT ? "RIGHT HAND" : "LEFT HAND");
+    if (hand == VR_HAND_RIGHT)
+    {
+        vrKeysLabel(lx, 6, "Trg", "select (hold: box)");
+        if (frame)
+        {
+            vrKeysButton(cx, cy - 26, "Y", TRUE);
+            vrKeysButton(cx - 26, cy, "X", TRUE);
+            vrKeysButton(cx + 26, cy, "B", TRUE);
+            vrKeysButton(cx, cy + 26, "A", TRUE);
+            vrKeysLabel(lx, cy - 40, "Y", "sensor view");
+            vrKeysLabel(lx, cy - 40 + lh + 4, "X", "attack (hold: box)");
+            vrKeysLabel(lx, cy - 40 + 2 * (lh + 4), "B", "back / cancel");
+            vrKeysLabel(lx, cy - 40 + 3 * (lh + 4), "A", "move (hold, aim, let go)");
+        }
+        else
+        {
+            vrKeysButton(cx - 14, cy + 12, "A", TRUE);
+            vrKeysButton(cx + 14, cy - 12, "B", TRUE);
+            vrKeysLabel(lx, cy - 30, "A", "move (hold, aim, let go)");
+            vrKeysLabel(lx, cy - 30 + lh + 4, "B", "back / cancel");
+            vrKeysLabel(lx, cy - 30 + 2 * (lh + 4), "", "  nothing to cancel:");
+            vrKeysLabel(lx, cy - 30 + 3 * (lh + 4), "", "  attack (hold: box)");
+        }
+        vrKeysButton(cx, 168, "S", TRUE);
+        vrKeysLabel(lx, 150, "Stk", "turn / zoom");
+        vrKeysLabel(lx, 150 + lh + 4, "", "click: jump there");
+    }
+    else
+    {
+        vrKeysLabel(lx, 6, "Trg", "command wheel");
+        vrKeysLabel(lx, 6 + lh + 4, "Grp", "add to selection");
+        if (frame)
+        {
+            vrKeysButton(cx, cy - 24, "^", FALSE);
+            vrKeysButton(cx - 24, cy, "<", FALSE);
+            vrKeysButton(cx + 24, cy, ">", FALSE);
+            vrKeysButton(cx, cy + 24, "v", FALSE);
+            vrKeysLabel(lx, cy - 34, "^", "pause / resume");
+            vrKeysLabel(lx, cy - 34 + lh + 4, "v", "undo");
+            vrKeysLabel(lx, cy - 34 + 2 * (lh + 4), "<", "next group (hold: warships)");
+            vrKeysLabel(lx, cy - 34 + 3 * (lh + 4), ">", "game menu");
+        }
+        else
+        {
+            vrKeysButton(cx - 14, cy + 12, "X", TRUE);
+            vrKeysButton(cx + 14, cy - 12, "Y", TRUE);
+            vrKeysLabel(lx, cy - 24, "X", "add to selection");
+            vrKeysLabel(lx, cy - 24 + lh + 4, "Y", "game menu");
+        }
+        vrKeysButton(cx, 168, "S", TRUE);
+        vrKeysLabel(lx, 150, "Stk", "glide across the map");
+        vrKeysLabel(lx, 150 + lh + 4, "", frame ? "click: focus on selection"
+                                                : "click: pause (hold: focus)");
+    }
+}
+
 /* Lay a card out in the top-left of the window framebuffer and blit it into
    its swapchain. Runs after the game frame has already been copied to the UI
    quad and before the eye passes clear the framebuffer, so the scratch
@@ -4217,9 +4376,29 @@ static void vrCardRender(sdword index, uint32_t imageIndex)
     {
         vrCardDrawWheel(card);
     }
+    else if (index == VR_CARD_KEYS_L || index == VR_CARD_KEYS_R)
+    {
+        vrCardDrawKeys(card, index == VR_CARD_KEYS_L ? VR_HAND_LEFT : VR_HAND_RIGHT);
+    }
     else
     {
         vrCardDrawShipList(card);               /* the tablet, all tabs */
+        if (vr.tabletFade < 0.99f)
+        {
+            /* fade the whole card - colour and alpha together, so it stays
+               premultiplied for the compositor's source-alpha blend */
+            GLboolean blendOn = glIsEnabled(GL_BLEND);
+            sdword fade = (sdword)(vr.tabletFade * 255.0f);
+
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_ZERO, GL_SRC_ALPHA);
+            primRectSolid2(&rect, colRGBA(0, 0, 0, fade < 0 ? 0 : (fade > 255 ? 255 : fade)));
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            if (!blendOn)
+            {
+                glDisable(GL_BLEND);
+            }
+        }
     }
     fontMakeCurrent(previousFont);
     if (!wasPrimMode)
@@ -4262,6 +4441,63 @@ static void vrCardRender(sdword index, uint32_t imageIndex)
     }
 }
 
+/* Button map cards: lying on the controller's top face, beside it on the
+   outside, readable when you tip the controller's face toward you. */
+static void vrUpdateKeysPoses(XrTime displayTime, bool32 inGame)
+{
+    uword hand;
+    sdword mode = vrSettings[VR_SET_LABELS];            //0 looking, 1 always, 2 off
+
+    for (hand = 0; hand < VR_HAND_COUNT; hand++)
+    {
+        vrcard* card = &vr.card[hand == VR_HAND_LEFT ? VR_CARD_KEYS_L : VR_CARD_KEYS_R];
+        XrSpaceLocation aim;
+
+        card->poseValid = FALSE;
+        if (!inGame || mode == 2)
+        {
+            continue;
+        }
+        memset(&aim, 0, sizeof(aim));
+        aim.type = XR_TYPE_SPACE_LOCATION;
+        if (XR_FAILED(vrLocateHandSpace(vr.aimSpace[hand], vr.space, displayTime, &aim))
+            || !(aim.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)
+            || !(aim.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))
+        {
+            continue;
+        }
+        {
+            /* -90 degrees about X: the quad's face (+Z) turns to the
+               controller's top (+Y), its up to the controller's forward */
+            XrQuaternionf flat = {-0.7071068f, 0.0f, 0.0f, 0.7071068f};
+            XrVector3f off = {hand == VR_HAND_LEFT ? -0.10f : 0.10f, 0.02f, 0.02f};
+            XrVector3f up = {0.0f, 1.0f, 0.0f};
+            XrVector3f worldOff, faceUp;
+            real32 hx = (vr.eyePose[0].position.x + vr.eyePose[1].position.x) * 0.5f;
+            real32 hy = (vr.eyePose[0].position.y + vr.eyePose[1].position.y) * 0.5f;
+            real32 hz = (vr.eyePose[0].position.z + vr.eyePose[1].position.z) * 0.5f;
+            real32 dx, dy, dz, len;
+
+            vrQuatMul(aim.pose.orientation, flat, &card->pose.orientation);
+            vrQuatRotate(aim.pose.orientation, off, &worldOff);
+            card->pose.position.x = aim.pose.position.x + worldOff.x;
+            card->pose.position.y = aim.pose.position.y + worldOff.y;
+            card->pose.position.z = aim.pose.position.z + worldOff.z;
+            vrQuatRotate(aim.pose.orientation, up, &faceUp);
+            dx = hx - card->pose.position.x;
+            dy = hy - card->pose.position.y;
+            dz = hz - card->pose.position.z;
+            len = sqrtf(dx * dx + dy * dy + dz * dz);
+            if (mode == 0 && (len < 0.01f
+                || (faceUp.x * dx + faceUp.y * dy + faceUp.z * dz) / len < 0.6f))
+            {
+                continue;                                   //not turned toward you
+            }
+            card->poseValid = vrPoseSubmittable(&card->pose);
+        }
+    }
+}
+
 /* Cards ride the wrists alongside the panel, so they follow the same
    visibility rule: in-game, panel not hidden, no manager owning the screen. */
 static void vrUpdateCardPoses(XrTime displayTime)
@@ -4296,6 +4532,26 @@ static void vrUpdateCardPoses(XrTime displayTime)
         tablet->pose.position.z = aim.pose.position.z + offset.z;
         tablet->poseValid = vrPoseSubmittable(&tablet->pose);
     }
+    /* looking straight at it: within about 22 degrees of the head's forward */
+    vr.tabletLooked = FALSE;
+    if (tablet->poseValid)
+    {
+        XrVector3f fwd = {0.0f, 0.0f, -1.0f}, hf;
+        real32 hx = (vr.eyePose[0].position.x + vr.eyePose[1].position.x) * 0.5f;
+        real32 hy = (vr.eyePose[0].position.y + vr.eyePose[1].position.y) * 0.5f;
+        real32 hz = (vr.eyePose[0].position.z + vr.eyePose[1].position.z) * 0.5f;
+        real32 dx = tablet->pose.position.x - hx;
+        real32 dy = tablet->pose.position.y - hy;
+        real32 dz = tablet->pose.position.z - hz;
+        real32 len = sqrtf(dx * dx + dy * dy + dz * dz);
+
+        vrQuatRotate(vr.eyePose[0].orientation, fwd, &hf);
+        if (len > 0.01f)
+        {
+            vr.tabletLooked = (hf.x * dx + hf.y * dy + hf.z * dz) / len > 0.927f;
+        }
+    }
+    vrUpdateKeysPoses(displayTime, wanted);
 }
 
 /* The wheel opens in front of the player, a little below eye level and at
@@ -4380,6 +4636,10 @@ static bool32 vrCardSubmit(sdword index, XrCompositionLayerQuad* quad)
     quad->subImage.imageRect.extent.width = card->texWidth;
     quad->subImage.imageRect.extent.height = card->texHeight;
     quad->pose = card->pose;
+    if (index == VR_CARD_TABLET)
+    {
+        quad->layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+    }
     quad->size.width = card->widthMetres;
     quad->size.height = card->widthMetres * (real32)card->winHeight
                       / (real32)card->winWidth;
@@ -5338,6 +5598,25 @@ static void vrUpdateInput(XrTime time)
     {
         vr.listHover = -1;
     }
+    /* PC VR 0.13: the tablet is faint, so ships behind it show through,
+       until the laser is on it or you look straight at it */
+    {
+        real32 target = (listOwnsRight || vr.tabletLooked) ? 1.0f : VR_TABLET_FAINT;
+        real32 step = deltaSeconds * 5.0f;
+
+        if (vrTest.active)
+        {
+            vr.tabletFade = target;                          //no easing at 1 fps
+        }
+        else if (vr.tabletFade < target)
+        {
+            vr.tabletFade = vr.tabletFade + step > target ? target : vr.tabletFade + step;
+        }
+        else
+        {
+            vr.tabletFade = vr.tabletFade - step < target ? target : vr.tabletFade - step;
+        }
+    }
 
     if (!vr.worldInteractive)
     {
@@ -6224,6 +6503,7 @@ static void vrUpdateInput(XrTime time)
         {
             if (vr.boxHand != vr.attackGestureHand)
             {
+                vrWorldAttackPreview(-1);
                 vr.attackGestureHand = -1;                  //cancelled with B
                 vr.attackViaBack = FALSE;
             }
@@ -6231,6 +6511,7 @@ static void vrUpdateInput(XrTime time)
             {
                 vrBoxTick(time, pos[VR_HAND_RIGHT], dir[VR_HAND_RIGHT],
                           tracked[VR_HAND_RIGHT]);
+                vrWorldAttackPreview(vr.boxLive ? -1 : VR_HAND_RIGHT);
             }
             else
             {
@@ -6248,6 +6529,7 @@ static void vrUpdateInput(XrTime time)
                     issued = vrWorldAttackOrder(VR_HAND_RIGHT);
                 }
                 vrBoxEnd();
+                vrWorldAttackPreview(-1);
                 vr.attackGestureHand = -1;
                 vr.attackViaBack = FALSE;
                 vrHapticPulse(VR_HAND_RIGHT, issued ? 0.52f : 0.10f,
@@ -6510,6 +6792,7 @@ static void vrReleaseInputCapture(void)
         vrWorldTargetSweepCancel();
     }
     vrBoxEnd();
+    vrWorldAttackPreview(-1);
     if (vr.contextGestureMode == VR_CONTEXT_PANEL)
     {
         vrPushMouseButton(SDL_BUTTON_RIGHT, FALSE);
@@ -8145,6 +8428,7 @@ static void vrFrameInner(void)
         vrDrawManagerBorder();
         vrKeysDraw();
         vrDrawPausedBanner();
+        vrDrawNoticeBanner();
         vrDrawPanelReticle();
 
         memset(&acquireInfo, 0, sizeof(acquireInfo));

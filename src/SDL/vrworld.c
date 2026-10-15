@@ -129,6 +129,7 @@ extern bool32 gameIsRunning;                                //Globals.c
 /* Sensor blob shells in the hologram. Dimmer than the map's, because there
    they sit on a black screen and here they are drawn over a lit battle. */
 #define VRW_SENSOR_BLOB_COLOR colRGB(90, 120, 220)
+#define VRW_SENSOR_OPEN_MIN    20000.0f  /* sensor view opens at least this wide */
 #define VRW_SENSOR_COVER_COLOR colRGB(70, 200, 110)  /* space your sensors cover */
 #define VRW_PROX_RING_COLOR    colRGB(90, 220, 235)  /* Proximity Sensor range */
 #define VRW_SENSOR_GLOW_ALPHA    110    /* additive, so this goes a long way */
@@ -145,6 +146,7 @@ extern bool32 gameIsRunning;                                //Globals.c
 #define VRW_SENSOR_ALLY_COLOR    colRGB(230, 220, 70)
 #define VRW_SENSOR_ENEMY_COLOR   colRGB(235, 60, 55)
 #define VRW_SENSOR_SHIP_POINT    4.0f
+#define VRW_SENSOR_ENEMY_MARK    1.3f    /* enemy diamond, multiples of a class glyph */
 #define VRW_SENSOR_SEL_COLOR     colRGB(120, 255, 140)
 #define VRW_SENSOR_SEL_RING      1.9f    /* multiples of a class glyph */
 #define VRW_SENSOR_FLASH_PERIOD  0.28f   /* seconds per half cycle */
@@ -201,6 +203,8 @@ static struct {
     /* PC VR 0.11: band box (select or attack), drawn from the eyes */
     bool32  boxActive;
     bool32  boxAttack;
+    SpaceObjRotImpTarg* attackPreview;  /* what a tap of the attack button hits */
+    bool32  ordersRefused;              /* an order hit vrwOrdersBlocked */
 
     /* attack target sweep, during an order preview */
     bool32  targetSweepActive;
@@ -326,6 +330,7 @@ static bool32 vrwFinite(real32 v)
 static void vrwPathFollow(void);
 static real32 vrwDistance(vector const* a, vector const* b);
 static bool32 vrwOrdersBlocked(void);
+static bool32 vrwOrdersLocked(void);
 static bool32 vrwPlayerShipSelectable(SpaceObjRotImpTarg const* obj);
 
 /* Place the move cursor on a hand's ray at the current depth. Shared so the
@@ -737,7 +742,7 @@ bool32 vrWorldCommandEnabled(vrworldcommand cmd, sdword arg)
         case VRW_CMD_BUILD:
         case VRW_CMD_LAUNCH:
         case VRW_CMD_RESEARCH:
-            return !vrwOrdersBlocked();
+            return !vrwOrdersLocked();
         case VRW_CMD_GROUP_RECALL:
             return vrWorldGroupSize(arg) > 0;
         case VRW_CMD_GROUP_STORE:
@@ -780,14 +785,14 @@ bool32 vrWorldCommandEnabled(vrworldcommand cmd, sdword arg)
         case VRW_CMD_SCUTTLE:           return (mask & MAM_Scuttle) != 0;
         case VRW_CMD_HYPERSPACE:        return (mask & MAM_Hyperspace) != 0;
         case VRW_CMD_KAMIKAZE:
-            if (vrwOrdersBlocked())
+            if (vrwOrdersLocked())
             {
                 return FALSE;
             }
             capable = selSelected;
             return MakeSelectionKamikazeCapable((SelectCommand*)&capable) != 0;
         case VRW_CMD_SPECIAL:
-            if (vrwOrdersBlocked())
+            if (vrwOrdersLocked())
             {
                 return FALSE;
             }
@@ -795,7 +800,7 @@ bool32 vrWorldCommandEnabled(vrworldcommand cmd, sdword arg)
             MakeShipsSpecialActivateCapable((SelectCommand*)&capable);
             vrwDropSalvageCorvettes((SelectCommand*)&capable);
             return capable.numShips > 0;
-        case VRW_CMD_HALT:              return !vrwOrdersBlocked();
+        case VRW_CMD_HALT:              return !vrwOrdersLocked();
         default:                        return FALSE;
     }
 }
@@ -1055,6 +1060,10 @@ bool32 vrWorldCommand(vrworldcommand cmd, sdword arg)
 
     if (!vrWorldCommandEnabled(cmd, arg))
     {
+        if (vrwOrdersLocked() && selSelected.numShips > 0)
+        {
+            vrw.ordersRefused = TRUE;
+        }
         SDL_Log("VR: wheel command %d rejected (arg=%d)", (int)cmd, (int)arg);
         return FALSE;
     }
@@ -1872,9 +1881,44 @@ void vrWorldSetIntent(sdword hand, vrworldintent intent)
 /*-----------------------------------------------------------------------------
     Selection
 ----------------------------------------------------------------------------*/
-static bool32 vrwOrdersBlocked(void)
+/* the plain question, for greying things out and colouring the beam */
+static bool32 vrwOrdersLocked(void)
 {
     return (universePause && !opPauseOrders) || mrDisabled;
+}
+
+static bool32 vrwOrdersBlocked(void)
+{
+    bool32 blocked = vrwOrdersLocked();
+
+    /* PC VR 0.13: remember that an order was refused, so the player gets
+       told why instead of a button that seems to do nothing */
+    if (blocked && selSelected.numShips > 0)
+    {
+        vrw.ordersRefused = TRUE;
+    }
+    return blocked;
+}
+
+bool32 vrWorldTakeOrdersRefused(void)
+{
+    bool32 was = vrw.ordersRefused;
+
+    vrw.ordersRefused = FALSE;
+    return was;
+}
+
+char const* vrWorldOrdersLockReason(void)
+{
+    if (mrDisabled)
+    {
+        return "the mission has orders locked for now";
+    }
+    if (universePause && !opPauseOrders)
+    {
+        return "the game is paused";
+    }
+    return "";
 }
 
 bool32 vrWorldSelectClick(sdword hand, bool32 additive)
@@ -2251,7 +2295,7 @@ vrworldintent vrWorldContextIntent(sdword hand)
     {
         return VRW_INTENT_MOVE;
     }
-    if (selSelected.numShips == 0 || vrwOrdersBlocked())
+    if (selSelected.numShips == 0 || vrwOrdersLocked())
     {
         return VRW_INTENT_INVALID;
     }
@@ -2321,6 +2365,10 @@ bool32 vrWorldContextOrder(sdword hand)
     MaxSelection tempSelection;
     vrworldintent intent = vrWorldContextIntent(hand);
 
+    if (obj != NULL && vrwOrdersBlocked())
+    {
+        return FALSE;                                       //says why on the HUD
+    }
     if (obj == NULL || intent == VRW_INTENT_MOVE || intent == VRW_INTENT_INVALID)
     {
         return FALSE;
@@ -2402,13 +2450,63 @@ bool32 vrWorldContextOrder(sdword hand)
     return FALSE;
 }
 
+/* PC VR 0.13: aim help for the attack button. Fighters are small and fast,
+   so if the beam is not on something attackable, take the enemy ship
+   nearest the beam within a wider cone than selection uses. */
+#define VRW_ATTACK_ASSIST_TAN 0.10f      /* about 6 degrees */
+static SpaceObjRotImpTarg* vrwAttackTarget(sdword hand)
+{
+    vrwray const* ray = &vrw.ray[hand];
+    SpaceObjRotImpTarg* best = NULL;
+    real32 bestTan = VRW_ATTACK_ASSIST_TAN;
+    Node* node;
+
+    if (!ray->valid)
+    {
+        return NULL;
+    }
+    if (vrwAttackable(ray->hover))
+    {
+        return ray->hover;
+    }
+    for (node = universe.RenderList.head; node != NULL; node = node->next)
+    {
+        SpaceObjRotImpTarg* obj = (SpaceObjRotImpTarg*)listGetStructOfNode(node);
+        vector to;
+        real32 along, off, tanOff;
+
+        if (obj->objtype != OBJ_ShipType || !vrwAttackable(obj)
+            || ((obj->flags & SOF_Cloaked)
+                && !proximityCanPlayerSeeShip(universe.curPlayerPtr, (Ship*)obj)))
+        {
+            continue;
+        }
+        vecSub(to, obj->collInfo.collPosition, ray->origin);
+        along = vecDotProduct(to, ray->dir);
+        if (along <= 0.0f)
+        {
+            continue;
+        }
+        off = vecMagnitudeSquared(to) - along * along;
+        off = off > 0.0f ? fsqrt(off) : 0.0f;
+        off -= vrwHullRadius(obj);                          //edge, not centre
+        tanOff = (off > 0.0f ? off : 0.0f) / along;
+        if (tanOff < bestTan)
+        {
+            bestTan = tanOff;
+            best = obj;
+        }
+    }
+    return best;
+}
+
 bool32 vrWorldHandAttackable(sdword hand)
 {
-    SpaceObjRotImpTarg* obj = vrw.ray[hand].valid ? vrw.ray[hand].hover : NULL;
+    SpaceObjRotImpTarg* obj = vrwAttackTarget(hand);
     MaxSelection capable;
 
     return vrwAttackable(obj) && selSelected.numShips > 0
-        && !vrwOrdersBlocked()
+        && !vrwOrdersLocked()
         && MakeShipsAttackCapable((SelectCommand*)&capable,
                                   (SelectCommand*)&selSelected) != 0;
 }
@@ -2417,9 +2515,16 @@ bool32 vrWorldHandAttackable(sdword hand)
    vrwAttackable to decide what the ray may pick up, then the game's own
    MakeTargetsOnlyNonForceAttackTargets to decide what may be shot without a
    force-attack. One target or twenty, the button means the same thing. */
+/* while the attack button is held (before the box opens), light up the
+   ship a tap would attack; hand < 0 clears it */
+void vrWorldAttackPreview(sdword hand)
+{
+    vrw.attackPreview = (hand >= 0 && hand < VRW_HAND_COUNT) ? vrwAttackTarget(hand) : NULL;
+}
+
 bool32 vrWorldAttackOrder(sdword hand)
 {
-    SpaceObjRotImpTarg* obj = vrw.ray[hand].valid ? vrw.ray[hand].hover : NULL;
+    SpaceObjRotImpTarg* obj = vrwAttackTarget(hand);
     MaxSelection attackers;
     MaxAnySelection targets;
 
@@ -3339,6 +3444,34 @@ bool32 vrWorldSensorsBriefing(void)
     return smFleetIntel && (smSensorsActive || smZoomingIn || smZoomingOut);
 }
 
+/* How far from the view's centre your own coverage reaches (blobs holding
+   your or allied ships, or your probes), never less than a modest floor. */
+static real32 vrwSensorsCoverSpan(void)
+{
+    Node* node;
+    real32 span = VRW_SENSOR_OPEN_MIN;
+    vector const* look = &mrCamera->lookatpoint;
+
+    for (node = universe.collBlobList.head; node != NULL; node = node->next)
+    {
+        blob* thisBlob = (blob*)listGetStructOfNode(node);
+        vector d;
+        real32 reach;
+
+        if (!(thisBlob->flags & (BTF_Explored | BTF_ProbeDroid)))
+        {
+            continue;
+        }
+        vecSub(d, thisBlob->centre, *look);
+        reach = fsqrt(vecMagnitudeSquared(d)) + thisBlob->radius;
+        if (reach > span)
+        {
+            span = reach;
+        }
+    }
+    return span;
+}
+
 bool32 vrWorldToggleSensors(void)
 {
     if (smZoomingIn || smZoomingOut)
@@ -3375,7 +3508,17 @@ bool32 vrWorldToggleSensors(void)
            SM_ClipNear and SM_ClipFar for exactly this reason; borrow them. */
         Camera* actual;
         Camera* remember;
-        real32 want = vrWorldSensorsSpan() * VRW_SENSOR_CAM_FACTOR;
+        /* PC VR 0.13: open on your own forces - the space your ships and
+           probes cover, around where you were looking - rather than on the
+           whole map, where on a big map that is a speck. Zooming out still
+           reaches the whole battlespace. */
+        real32 want = vrwSensorsCoverSpan() * VRW_SENSOR_CAM_FACTOR;
+        real32 full = vrWorldSensorsSpan() * VRW_SENSOR_CAM_FACTOR;
+
+        if (want > full)
+        {
+            want = full;
+        }
 
         /* Cancel focus BEFORE taking the camera pointers. ccCancelFocus pops
            the focus stack, and vrwActualCamera/vrwRememberCamera resolve
@@ -4048,7 +4191,7 @@ void vrWorldDrawOverlays(void)
             }
             hovered = (vrw.ray[0].valid && vrw.ray[0].hover == obj)
                    || (vrw.ray[1].valid && vrw.ray[1].hover == obj)
-                   || vrwInBox(obj);
+                   || vrwInBox(obj) || obj == vrw.attackPreview;
             radius = vrwHullRadius(obj) * 1.15f;
             /* PC VR 0.12.1: a ring sized to the hull is a pixel or two on a
                ship tens of kilometres off, so below a minimum size in the
@@ -4421,6 +4564,10 @@ void vrWorldDrawOverlays(void)
             if (thisBlob->blobObjects != NULL)
             {
                 sdword oi;
+#define VRW_SENSOR_V(u, v) \
+    glVertex3f(obj->posinfo.position.x + camRight.x * (u) + camUp.x * (v), \
+               obj->posinfo.position.y + camRight.y * (u) + camUp.y * (v), \
+               obj->posinfo.position.z + camRight.z * (u) + camUp.z * (v))
 
                 for (oi = 0; oi < thisBlob->blobObjects->numSpaceObjs; oi++)
                 {
@@ -4443,7 +4590,42 @@ void vrWorldDrawOverlays(void)
                     }
                     else
                     {
+                        /* a cloaked enemy is not on the map unless a
+                           Proximity Sensor has found it */
+                        if ((obj->flags & SOF_Cloaked)
+                            && !proximityCanPlayerSeeShip(universe.curPlayerPtr, ship))
+                        {
+                            continue;
+                        }
                         pc = VRW_SENSOR_ENEMY_COLOR;
+                        /* PC VR 0.13: enemies get a filled diamond with a
+                           dark edge, sized off the view like the glyphs, so
+                           an enemy group stands out at any zoom */
+                        {
+                            real32 dr = glyphSize * VRW_SENSOR_ENEMY_MARK;
+                            sdword pass;
+
+                            glColor4ub(colRed(pc), colGreen(pc), colBlue(pc), 200);
+                            glBegin(GL_QUADS);
+                            VRW_SENSOR_V(0.0f, dr);
+                            VRW_SENSOR_V(dr, 0.0f);
+                            VRW_SENSOR_V(0.0f, -dr);
+                            VRW_SENSOR_V(-dr, 0.0f);
+                            glEnd();
+                            for (pass = 0; pass < 2; pass++)
+                            {
+                                glLineWidth(pass == 0 ? 3.0f : 1.4f);
+                                if (pass == 0) glColor4ub(0, 0, 0, 170);
+                                else glColor4ub(255, 140, 130, 230);
+                                glBegin(GL_LINE_LOOP);
+                                VRW_SENSOR_V(0.0f, dr);
+                                VRW_SENSOR_V(dr, 0.0f);
+                                VRW_SENSOR_V(0.0f, -dr);
+                                VRW_SENSOR_V(-dr, 0.0f);
+                                glEnd();
+                            }
+                            glLineWidth(1.0f);
+                        }
                     }
                     primPointSize3(&obj->posinfo.position,
                                    VRW_SENSOR_SHIP_POINT, pc);

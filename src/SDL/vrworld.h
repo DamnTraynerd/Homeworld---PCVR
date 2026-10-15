@@ -119,6 +119,12 @@ bool32 vrWorldContextOrder(sdword hand);
    Returns TRUE if an order went out. vrWorldHandAttackable asks the same
    question without issuing anything, for colouring the ray. */
 bool32 vrWorldAttackOrder(sdword hand);
+/* PC VR 0.13: highlight what a tap of the attack button would hit (-1 clears) */
+void   vrWorldAttackPreview(sdword hand);
+/* PC VR 0.13: TRUE once after an order was refused because orders are
+   locked (paused without pause-orders, or the mission disabled input) */
+bool32 vrWorldTakeOrdersRefused(void);
+char const* vrWorldOrdersLockReason(void);
 bool32 vrWorldHandAttackable(sdword hand);
 
 /* Move order placed freely in 3D. The destination rides the hand's ray at a

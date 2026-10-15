@@ -2,9 +2,32 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.12.2"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.13"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.13 — button map, easier aiming, clearer views
+From testing skirmish and the campaign in the simulator.
+- **Button map on the controllers.** Turn a controller's face toward you
+  and a small card beside it shows its buttons and what each one does
+  (the Steam Frame layout, or your controller's). Settings → "Button
+  labels": When looking (default), Always, or Off.
+- **Aim help for X.** A tap of X attacks the enemy nearest where you point,
+  within a wider area than selecting uses, so fast fighters are easier to
+  hit. While X is held, the ship it will attack lights up.
+- **"Orders unavailable" notice.** When the game won't take orders - a
+  mission's opening narration, for example - pressing a button now buzzes
+  both controllers and says why on the HUD, instead of seeming to do
+  nothing.
+- **Tablet fades when you're not using it.** It goes see-through so ships
+  behind it show, and turns solid when your laser is on it or you look
+  straight at it.
+- **Sensor view opens on your forces.** It used to open showing the whole
+  map, where your area could be a speck. It now opens around your own
+  ships' coverage; zoom out (right stick) for the whole map.
+- **Enemies stand out in the sensor view**: a filled red diamond with a
+  dark edge, the same apparent size at any zoom. Cloaked enemies stay off
+  the map unless a Proximity Sensor has found them.
 
 ## 0.12.2 — only see what your sensors see
 - **Undetected enemies stay hidden.** The longer view range (6x by default)
