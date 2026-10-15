@@ -49,6 +49,10 @@
 #include "prim3d.h"
 #include "render.h"
 #include "Select.h"
+
+extern real32 selShipHealthGreenFactor;
+extern real32 selShipHealthYellowFactor;
+extern color selShipHealthGreen, selShipHealthYellow, selShipHealthRed;
 #include "ShipSelect.h"
 #include "SpaceObj.h"
 #include "Tactical.h"
@@ -840,6 +844,64 @@ static bool32 vrwSelectAllVisible(void)
         tutGameMessage("Game_SelectingRect");
     }
     return changed;
+}
+
+/* PC VR 0.12: every combat ship in view (anything that can attack),
+   replacing the selection */
+bool32 vrWorldSelectCombat(void)
+{
+    MaxSelection all, capable;
+    Node* node;
+
+    all.numShips = 0;
+    for (node = universe.RenderList.head;
+         node != NULL && all.numShips < COMMAND_MAX_SHIPS; node = node->next)
+    {
+        SpaceObjRotImpTarg* obj = (SpaceObjRotImpTarg*)listGetStructOfNode(node);
+
+        if (vrwPlayerShipSelectable(obj) && ((Ship*)obj)->shiptype != Mothership)
+        {
+            all.ShipPtr[all.numShips++] = (Ship*)obj;
+        }
+    }
+    if (all.numShips == 0
+        || !MakeShipsAttackCapable((SelectCommand*)&capable, (SelectCommand*)&all)
+        || capable.numShips == 0)
+    {
+        return FALSE;
+    }
+    selSelectNone();
+    {
+        sdword i;
+
+        for (i = 0; i < capable.numShips; i++)
+        {
+            selSelectionAddSingleShip(&selSelected, capable.ShipPtr[i]);
+        }
+    }
+    ioUpdateShipTotals();
+    tutGameMessage("Game_SelectingRect");
+    SDL_Log("VR: selected %d combat ship(s)", (int)selSelected.numShips);
+    return TRUE;
+}
+
+/* PC VR 0.12: the next saved group after 'after' that has ships in it, in
+   keyboard order 1..9 then 0; -1 if none */
+sdword vrWorldNextGroup(sdword after)
+{
+    sdword k, start = after < 0 ? 0 : (after == 0 ? 10 : after);
+
+    for (k = 1; k <= 10; k++)
+    {
+        sdword key = (start + k - 1) % 10 + 1;              //1..10
+        sdword group = key == 10 ? 0 : key;
+
+        if (vrWorldGroupSize(group) > 0)
+        {
+            return group;
+        }
+    }
+    return -1;
 }
 
 /*-----------------------------------------------------------------------------
@@ -2392,6 +2454,9 @@ bool32 vrWorldMoveBegin(sdword hand)
 
     if (selSelected.numShips == 0 || vrwOrdersBlocked() || !ray->valid)
     {
+        SDL_Log("VR: no move preview: selected=%d paused=%d disabled=%d ray=%d",
+                (int)selSelected.numShips, (int)universePause, (int)mrDisabled,
+                (int)ray->valid);
         return FALSE;
     }
     selCentrePointCompute();
@@ -3896,6 +3961,63 @@ void vrWorldDrawOverlays(void)
                            obj->collInfo.collPosition.z + camRight.z * ca + camUp.z * sa);
             }
             glEnd();
+
+            /* PC VR 0.12: Homeworld's health bar, over every selected ship
+               and over whatever a beam is on - green, yellow, red as the
+               game colours it */
+            if ((hovered || (ship->playerowner == universe.curPlayerPtr
+                             && selShipInSelection(selSelected.ShipPtr,
+                                                   selSelected.numShips, ship)))
+                && ship->staticinfo != NULL && ship->staticinfo->maxhealth > 0.0f)
+            {
+                real32 factor = ship->health / ship->staticinfo->maxhealth;
+                /* sized like the hull, but kept to a readable size in the
+                   eye: never wider than about 5 degrees or narrower than 1.5 */
+                real32 depth = -(vm[2] * obj->collInfo.collPosition.x
+                                 + vm[6] * obj->collInfo.collPosition.y
+                                 + vm[10] * obj->collInfo.collPosition.z + vm[14]);
+                real32 half = radius * 0.8f;
+                real32 tall;
+
+                if (depth > 1.0f)
+                {
+                    half = half > depth * 0.045f ? depth * 0.045f : half;
+                    half = half < depth * 0.013f ? depth * 0.013f : half;
+                }
+                tall = half * 0.11f;
+                real32 lift = radius * 1.12f;
+                real32 fill;
+                vector base;
+                color hc;
+
+                factor = factor < 0.0f ? 0.0f : (factor > 1.0f ? 1.0f : factor);
+                hc = factor > selShipHealthGreenFactor ? selShipHealthGreen
+                   : (factor > selShipHealthYellowFactor ? selShipHealthYellow
+                                                          : selShipHealthRed);
+                base.x = obj->collInfo.collPosition.x + camUp.x * lift;
+                base.y = obj->collInfo.collPosition.y + camUp.y * lift;
+                base.z = obj->collInfo.collPosition.z + camUp.z * lift;
+                fill = -half + 2.0f * half * factor;
+#define VRW_BAR_V(u, v) glVertex3f(base.x + camRight.x * (u) + camUp.x * (v), \
+                                   base.y + camRight.y * (u) + camUp.y * (v), \
+                                   base.z + camRight.z * (u) + camUp.z * (v))
+                glColor4ub(0, 0, 0, 150);
+                glBegin(GL_QUADS);
+                VRW_BAR_V(-half, 0.0f); VRW_BAR_V(half, 0.0f);
+                VRW_BAR_V(half, tall);  VRW_BAR_V(-half, tall);
+                glEnd();
+                glColor4ub(colRed(hc), colGreen(hc), colBlue(hc), 230);
+                glBegin(GL_QUADS);
+                VRW_BAR_V(-half, 0.0f); VRW_BAR_V(fill, 0.0f);
+                VRW_BAR_V(fill, tall);  VRW_BAR_V(-half, tall);
+                glEnd();
+                glColor4ub(colRed(hc), colGreen(hc), colBlue(hc), 160);
+                glBegin(GL_LINE_LOOP);
+                VRW_BAR_V(-half, 0.0f); VRW_BAR_V(half, 0.0f);
+                VRW_BAR_V(half, tall);  VRW_BAR_V(-half, tall);
+                glEnd();
+#undef VRW_BAR_V
+            }
         }
     }
 
@@ -4376,6 +4498,80 @@ void vrWorldDrawOverlays(void)
            to a point in empty space the ships have long since passed. */
         selCentrePointCompute();
         shadow.z = selCentrePoint.z;
+        /* PC VR 0.12: Homeworld's movement disc. A faint plate on the
+           movement plane around the fleet, reaching just past the
+           destination, with range rings at round distances and spokes - the
+           thing that makes distance and direction readable at a glance. */
+        {
+            real32 dx = shadow.x - selCentrePoint.x;
+            real32 dy = shadow.y - selCentrePoint.y;
+            real32 dist = fsqrt(dx * dx + dy * dy);
+            real32 plate = dist * 1.15f;
+            real32 step = 1.0f;
+            real32 rr;
+            sdword seg;
+
+            if (plate < ring * 4.0f)
+            {
+                plate = ring * 4.0f;
+            }
+            while (step * 10.0f < plate / 4.0f) step *= 10.0f;
+            if (step * 5.0f <= plate / 4.0f) step *= 5.0f;
+            else if (step * 2.0f <= plate / 4.0f) step *= 2.0f;
+
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glColor4ub(colRed(moveColor), colGreen(moveColor), colBlue(moveColor), 22);
+            glBegin(GL_TRIANGLE_FAN);
+            glVertex3f(selCentrePoint.x, selCentrePoint.y, selCentrePoint.z);
+            for (seg = 0; seg <= 64; seg++)
+            {
+                real32 a = (real32)seg * (2.0f * PI) / 64.0f;
+
+                glVertex3f(selCentrePoint.x + (real32)cos((double)a) * plate,
+                           selCentrePoint.y + (real32)sin((double)a) * plate,
+                           selCentrePoint.z);
+            }
+            glEnd();
+            glColor4ub(colRed(moveColor), colGreen(moveColor), colBlue(moveColor), 70);
+            for (rr = step; rr <= plate + 0.5f; rr += step)
+            {
+                glBegin(GL_LINE_LOOP);
+                for (seg = 0; seg < 64; seg++)
+                {
+                    real32 a = (real32)seg * (2.0f * PI) / 64.0f;
+
+                    glVertex3f(selCentrePoint.x + (real32)cos((double)a) * rr,
+                               selCentrePoint.y + (real32)sin((double)a) * rr,
+                               selCentrePoint.z);
+                }
+                glEnd();
+            }
+            glBegin(GL_LINES);
+            for (seg = 0; seg < 12; seg++)
+            {
+                real32 a = (real32)seg * (2.0f * PI) / 12.0f;
+
+                glVertex3f(selCentrePoint.x + (real32)cos((double)a) * step,
+                           selCentrePoint.y + (real32)sin((double)a) * step,
+                           selCentrePoint.z);
+                glVertex3f(selCentrePoint.x + (real32)cos((double)a) * plate,
+                           selCentrePoint.y + (real32)sin((double)a) * plate,
+                           selCentrePoint.z);
+            }
+            glEnd();
+            glColor4ub(colRed(moveColor), colGreen(moveColor), colBlue(moveColor), 140);
+            glBegin(GL_LINE_LOOP);
+            for (seg = 0; seg < 64; seg++)
+            {
+                real32 a = (real32)seg * (2.0f * PI) / 64.0f;
+
+                glVertex3f(selCentrePoint.x + (real32)cos((double)a) * dist,
+                           selCentrePoint.y + (real32)sin((double)a) * dist,
+                           selCentrePoint.z);
+            }
+            glEnd();
+        }
         primCircleOutline3(&shadow, ring * 2.0f, 32, 0, moveColor, Z_AXIS);
         primLine3(&shadow, &vrw.moveDestination, moveColor);
         primLine3(&selCentrePoint, &shadow, moveColor);

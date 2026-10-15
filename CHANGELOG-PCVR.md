@@ -2,9 +2,26 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.11"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.12"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.12 — health bars, movement disc, groups, monitor view
+- **Health bars** like Homeworld's over your selected ships, and over any
+  ship your laser is on (green, yellow, red). They stay a readable size
+  however near or far the ship is.
+- **Movement disc**: while you hold A to move, Homeworld's faint disc is
+  drawn on the movement plane around your ships, with range rings and
+  spokes and a ring through the destination, so distance and direction
+  read at a glance.
+- **Groups on the left d-pad (Steam Frame)**: tap d-pad left to step
+  through your saved groups (1, 2, 3 ... as Homeworld's number keys); hold
+  it to select every warship in view (anything that can attack, except the
+  Mothership). Add-to-selection stays on the left grip.
+- **The monitor shows the headset view**: during battles the desktop window
+  shows what your left eye sees with the interface on top, so people in the
+  room can watch. Settings → "Monitor shows" switches back to the
+  interface only.
 
 ## 0.11 — boxes, a tablet and settings
 - **Attack box**: hold **X** (right controller) for half a second, then
@@ -26,7 +43,8 @@ Every version is tagged `pcvr-<version>` in the source history.
   laser helps you hit small ships), view range and the floating HUD.
 - **Faster**: the game no longer draws the whole battle a third time for
   the desktop window, which nobody sees while the headset is on. (The
-  desktop mirror shows a black background in battle as a result.)
+  desktop window showed a black background in battle as a result, until
+  0.12.)
 - Old code for the removed table view, grabbing and wrist cards cleaned out.
 
 ## 0.10.2 — fixes from testing the first campaign mission

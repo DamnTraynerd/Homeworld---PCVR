@@ -472,6 +472,19 @@ typedef struct {
        back to rendering through the window, capped at its size. */
     bool32       eyeDirect;
     unsigned int eyeFbo[VR_EYE_COUNT];
+    /* PC VR 0.12 desktop mirror: the left eye and the HUD, kept so the
+       monitor can show what the headset shows */
+    unsigned int mirrorEyeTex, mirrorEyeFbo;
+    unsigned int mirrorHudTex, mirrorHudFbo;
+    sdword       mirrorEyeW, mirrorEyeH, mirrorHudW, mirrorHudH;
+    bool32       mirrorEyeValid, mirrorHudValid;
+    /* PC VR 0.12 Steam Frame left d-pad left: tap = next group, hold =
+       every combat ship */
+    XrAction     groupsAction;
+    bool32       prevGroups;
+    XrTime       groupsPressTime;
+    bool32       groupsHoldDone;
+    sdword       lastGroup;
     unsigned int eyeDepth[VR_EYE_COUNT];
     /* Optional multisampling: each eye renders into eyeMsaaFbo and is
        resolved into the swapchain image through eyeFbo. eyeSamples is 0 when
@@ -1123,6 +1136,10 @@ static bool32 vrCreateActions(void)
     strcpy(actionInfo.localizedActionName, "Attack (hold for attack box)");
     VR_CHECK("xrCreateAction attack", xrCreateAction(vr.actionSet, &actionInfo, &vr.attackAction));
 
+    strcpy(actionInfo.actionName, "groups");
+    strcpy(actionInfo.localizedActionName, "Next group (hold: all combat ships)");
+    VR_CHECK("xrCreateAction groups", xrCreateAction(vr.actionSet, &actionInfo, &vr.groupsAction));
+
     actionInfo.actionType = XR_ACTION_TYPE_VECTOR2F_INPUT;
     strcpy(actionInfo.actionName, "thumbstick");
     strcpy(actionInfo.localizedActionName, "Thumbstick");
@@ -1309,7 +1326,7 @@ static bool32 vrCreateActions(void)
             { &vr.aimAction,        "/user/hand/right/input/aim/pose" },
             { &vr.selectAction,     "/user/hand/left/input/trigger/value" },
             { &vr.selectAction,     "/user/hand/right/input/trigger/value" },
-            { &vr.contextAction,    "/user/hand/left/input/dpad_left/click" },
+            { &vr.groupsAction,     "/user/hand/left/input/dpad_left/click" },
             { &vr.contextAction,    "/user/hand/right/input/a/click" },
             { &vr.backAction,       "/user/hand/left/input/dpad_right/click" },
             { &vr.backAction,       "/user/hand/left/input/view/click" },
@@ -1569,7 +1586,7 @@ typedef struct {
     bool32 active;
     char   path[512];
     XrPosef pose[VR_HAND_COUNT];
-    bool32 button[VR_HAND_COUNT][9];
+    bool32 button[VR_HAND_COUNT][10];
     real32 stick[VR_HAND_COUNT][2];
 } vrtestinput;
 
@@ -1635,12 +1652,12 @@ static void vrTestInputRead(void)
         }
         else if (strcmp(cmd, "btn") == 0 && sscanf(line, "%*s %*s %15s %f", name, &a) == 2)
         {
-            static char const* names[9] = {"select", "context", "back", "grip",
-                                           "stickclick", "pause", "undo", "view",
-                                           "attack"};
+            static char const* names[10] = {"select", "context", "back", "grip",
+                                            "stickclick", "pause", "undo", "view",
+                                            "attack", "groups"};
             uword i;
 
-            for (i = 0; i < 9; i++)
+            for (i = 0; i < 10; i++)
             {
                 if (strcmp(name, names[i]) == 0)
                 {
@@ -2891,6 +2908,7 @@ static void vrCardDrawControls(vrcard const* card, sdword top)
         {"Hold grip",            "add to selection"},
         {vr.pauseOnDpad ? "D-pad up" : "", vr.pauseOnDpad ? "pause / resume" : NULL},
         {vr.pauseOnDpad ? "D-pad down" : "", vr.pauseOnDpad ? "undo" : NULL},
+        {vr.pauseOnDpad ? "D-pad left" : "", vr.pauseOnDpad ? "next group (hold: warships)" : NULL},
         {vr.pauseOnDpad ? "D-pad right / View" : "Y", "game menu"},
     };
     sdword const count = (sdword)(sizeof(rows) / sizeof(rows[0]));
@@ -3754,7 +3772,8 @@ static void vrShipListLayout(vrcard const* card, bool32 draw)   /* Ships tab */
 #define VR_SET_LASER_SNAP  4
 #define VR_SET_RANGE       5
 #define VR_SET_HUD         6
-#define VR_SET_COUNT       7
+#define VR_SET_MIRROR      7
+#define VR_SET_COUNT       8
 
 typedef struct {
     char const* key;            /* in vrsettings.cfg */
@@ -3772,6 +3791,7 @@ static vrsettingdef const vrSettingDefs[VR_SET_COUNT] = {
     { "laser_snap",  "Laser snap",   4, 2, { "Off", "Low", "Normal", "High" } },
     { "range",       "View range",   3, 1, { "3x", "6x", "10x" } },
     { "hud",         "Floating HUD", 2, 0, { "Shown", "Hidden" } },
+    { "monitor",     "Monitor shows", 2, 1, { "Interface", "Headset view" } },
 };
 
 static sdword vrSettings[VR_SET_COUNT];
@@ -4382,6 +4402,7 @@ static bool32 vrActionPressedHand(XrAction action, uword hand)
         if (action == vr.undoAction)       return vrTest.button[hand][6];
         if (action == vr.viewModeAction)   return vrTest.button[hand][7];
         if (action == vr.attackAction)     return vrTest.button[hand][8];
+        if (action == vr.groupsAction)     return vrTest.button[hand][9];
     }
 
     memset(&getInfo, 0, sizeof(getInfo));
@@ -5137,6 +5158,45 @@ static void vrUpdateInput(XrTime time)
         vr.prevUndo = undo;
     }
 
+    /* PC VR 0.12 Steam Frame left d-pad left: tap steps through the saved
+       groups (1, 2, 3 ... as Homeworld's number keys), hold selects every
+       combat ship in view */
+    {
+        bool32 groups = vrActionPressedHand(vr.groupsAction, VR_HAND_LEFT);
+        bool32 usable = vr.worldInteractive && gameIsRunning
+                     && !vrWorldManagerActive() && !vrWorldSensorsBriefing();
+
+        if (groups && !vr.prevGroups)
+        {
+            vr.groupsPressTime = time;
+            vr.groupsHoldDone = FALSE;
+        }
+        else if (groups && usable && !vr.groupsHoldDone
+                 && time - vr.groupsPressTime >= vrTestScaled(500000000LL))
+        {
+            bool32 done = vrWorldSelectCombat();
+
+            vr.groupsHoldDone = TRUE;
+            vrHapticPulse(VR_HAND_LEFT, done ? 0.40f : 0.10f,
+                          done ? 35000000 : 14000000);
+        }
+        else if (!groups && vr.prevGroups && usable && !vr.groupsHoldDone)
+        {
+            sdword next = vrWorldNextGroup(vr.lastGroup);
+            bool32 done = next >= 0 && vrWorldCommand(VRW_CMD_GROUP_RECALL, next);
+
+            if (done)
+            {
+                vr.lastGroup = next;
+            }
+            vrHapticPulse(VR_HAND_LEFT, done ? 0.32f : 0.10f,
+                          done ? 26000000 : 14000000);
+            SDL_Log("VR: d-pad left -> group %d (%s)", (int)next,
+                    done ? "selected" : "no saved groups");
+        }
+        vr.prevGroups = groups;
+    }
+
     /* Steam Frame right Y: switch between the table and bridge views */
     {
         bool32 viewMode = vrActionPressedHand(vr.viewModeAction, VR_HAND_RIGHT);
@@ -5807,6 +5867,10 @@ static void vrUpdateInput(XrTime time)
         hand = handOrder[orderIndex];
         if (context[hand] && !vr.prevContext[hand])
         {
+            SDL_Log("VR: hand %u A/X press (gestures ctx=%d sel=%d atk=%d panel=%d)",
+                    (unsigned)hand, (int)vr.contextGestureHand,
+                    (int)vr.selectGestureHand, (int)vr.attackGestureHand,
+                    (int)panelOwns[hand]);
             /* attackGestureHand too: two order previews on one hand would
                each think they owned the trigger */
             if (vr.contextGestureHand < 0 && vr.selectGestureHand < 0
@@ -7055,6 +7119,185 @@ static bool32 vrCreateStereoSwapchains(void)
     return TRUE;
 }
 
+/*-----------------------------------------------------------------------------
+    PC VR 0.12 desktop mirror. With "Monitor shows: Headset view", the
+    monitor gets the left eye's picture with the floating HUD laid over it,
+    so people in the room can watch. Two small copies a frame.
+----------------------------------------------------------------------------*/
+static bool32 vrMirrorWanted(void)
+{
+#ifdef HW_VR_GL4ES
+    return FALSE;
+#else
+    return vrSettings[VR_SET_MIRROR] == 1 && vrHudTransparent();
+#endif
+}
+
+static bool32 vrMirrorTarget(unsigned int* tex, unsigned int* fbo,
+                             sdword* curW, sdword* curH, sdword w, sdword h)
+{
+    if (*tex != 0 && *curW == w && *curH == h)
+    {
+        return TRUE;
+    }
+    if (*tex == 0)
+    {
+        glGenTextures(1, (GLuint*)tex);
+    }
+    if (*fbo == 0)
+    {
+        vr.rawGenFramebuffers(1, fbo);
+    }
+    glPushAttrib(GL_TEXTURE_BIT);
+    glBindTexture(GL_TEXTURE_2D, *tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
+    glPopAttrib();
+    vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, *fbo);
+    vr.rawFramebufferTexture2D(VR_GL_DRAW_FRAMEBUFFER, VR_GL_COLOR_ATTACHMENT0,
+                               GL_TEXTURE_2D, *tex, 0);
+    vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, 0);
+    *curW = w;
+    *curH = h;
+    SDL_Log("VR: desktop mirror buffer %dx%d", (int)w, (int)h);
+    return TRUE;
+}
+
+/* copy whatever framebuffer is bound for reading into a mirror texture */
+static void vrMirrorCopy(unsigned int fbo, sdword w, sdword h)
+{
+    GLboolean const hadScissor = glIsEnabled(GL_SCISSOR_TEST);
+
+    glDisable(GL_SCISSOR_TEST);
+    vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, fbo);
+    vr.rawBlitFramebuffer(0, 0, w, h, 0, 0, w, h,
+                          VR_GL_COLOR_BUFFER_BIT, VR_GL_NEAREST);
+    vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, 0);
+    if (hadScissor)
+    {
+        glEnable(GL_SCISSOR_TEST);
+    }
+}
+
+/* the HUD, straight after the game drew it (window framebuffer) */
+static void vrMirrorCaptureHud(void)
+{
+    vr.mirrorHudValid = FALSE;
+    if (!vrMirrorWanted())
+    {
+        return;
+    }
+    vrMirrorTarget(&vr.mirrorHudTex, &vr.mirrorHudFbo, &vr.mirrorHudW,
+                   &vr.mirrorHudH, vr.width, vr.height);
+    vr.rawBindFramebuffer(VR_GL_READ_FRAMEBUFFER, 0);
+    vrMirrorCopy(vr.mirrorHudFbo, vr.width, vr.height);
+    vr.mirrorHudValid = TRUE;
+}
+
+/* the left eye, once rendered: from its own framebuffer (readFbo), or from
+   the window where eyes are rendered through it (readFbo 0) */
+static void vrMirrorCaptureEye(unsigned int readFbo)
+{
+    vr.mirrorEyeValid = FALSE;
+    if (!vrMirrorWanted())
+    {
+        return;
+    }
+    vrMirrorTarget(&vr.mirrorEyeTex, &vr.mirrorEyeFbo, &vr.mirrorEyeW,
+                   &vr.mirrorEyeH, vr.eyeWidth, vr.eyeHeight);
+    vr.rawBindFramebuffer(VR_GL_READ_FRAMEBUFFER, readFbo);
+    vrMirrorCopy(vr.mirrorEyeFbo, vr.eyeWidth, vr.eyeHeight);
+    vr.rawBindFramebuffer(VR_GL_READ_FRAMEBUFFER, 0);
+    vr.mirrorEyeValid = TRUE;
+}
+
+/* fill the window: the eye, cropped to the window's shape, then the HUD */
+static void vrMirrorPresent(void)
+{
+    sdword sx0 = 0, sy0 = 0, sx1 = vr.mirrorEyeW, sy1 = vr.mirrorEyeH;
+    real32 winAspect, eyeAspect;
+    GLboolean const hadScissor = glIsEnabled(GL_SCISSOR_TEST);
+
+    if (!vr.mirrorEyeValid || !vrMirrorWanted() || vr.width <= 0 || vr.height <= 0
+        || vr.mirrorEyeW <= 0 || vr.mirrorEyeH <= 0)
+    {
+        return;
+    }
+    winAspect = (real32)vr.width / (real32)vr.height;
+    eyeAspect = (real32)vr.mirrorEyeW / (real32)vr.mirrorEyeH;
+    if (eyeAspect > winAspect)
+    {
+        sdword w = (sdword)((real32)vr.mirrorEyeH * winAspect);
+
+        sx0 = (vr.mirrorEyeW - w) / 2;
+        sx1 = sx0 + w;
+    }
+    else
+    {
+        sdword h = (sdword)((real32)vr.mirrorEyeW / winAspect);
+
+        sy0 = (vr.mirrorEyeH - h) / 2;
+        sy1 = sy0 + h;
+    }
+    glDisable(GL_SCISSOR_TEST);
+    vr.rawBindFramebuffer(VR_GL_READ_FRAMEBUFFER, vr.mirrorEyeFbo);
+    vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, 0);
+    vr.rawBlitFramebuffer(sx0, sy0, sx1, sy1, 0, 0, vr.width, vr.height,
+                          VR_GL_COLOR_BUFFER_BIT, VR_GL_LINEAR);
+    vr.rawBindFramebuffer(VR_GL_READ_FRAMEBUFFER, 0);
+
+    if (vr.mirrorHudValid && vr.mirrorHudW == vr.width && vr.mirrorHudH == vr.height)
+    {
+        GLint matrixMode;
+
+        glGetIntegerv(GL_MATRIX_MODE, &matrixMode);
+        glPushAttrib(GL_ALL_ATTRIB_BITS);
+        glViewport(0, 0, vr.width, vr.height);
+        glMatrixMode(GL_PROJECTION);
+        glPushMatrix();
+        glLoadIdentity();
+        glMatrixMode(GL_MODELVIEW);
+        glPushMatrix();
+        glLoadIdentity();
+        glMatrixMode(GL_TEXTURE);
+        glPushMatrix();
+        glLoadIdentity();
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_LIGHTING);
+        glDisable(GL_FOG);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_ALPHA_TEST);
+        glDisable(GL_SCISSOR_TEST);
+        glEnable(GL_TEXTURE_2D);
+        glBindTexture(GL_TEXTURE_2D, vr.mirrorHudTex);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+        glBegin(GL_QUADS);
+        glTexCoord2f(0.0f, 0.0f); glVertex2f(-1.0f, -1.0f);
+        glTexCoord2f(1.0f, 0.0f); glVertex2f( 1.0f, -1.0f);
+        glTexCoord2f(1.0f, 1.0f); glVertex2f( 1.0f,  1.0f);
+        glTexCoord2f(0.0f, 1.0f); glVertex2f(-1.0f,  1.0f);
+        glEnd();
+        glMatrixMode(GL_TEXTURE);
+        glPopMatrix();
+        glMatrixMode(GL_MODELVIEW);
+        glPopMatrix();
+        glMatrixMode(GL_PROJECTION);
+        glPopMatrix();
+        glPopAttrib();
+        glMatrixMode((GLenum)matrixMode);
+    }
+    if (hadScissor)
+    {
+        glEnable(GL_SCISSOR_TEST);
+    }
+}
+
 /* Blit the freshly rendered eye view (bottom-left of the window
    framebuffer) into the eye's swapchain image. */
 static void vrBlitEye(uword eye, uint32_t imageIndex)
@@ -7494,6 +7737,10 @@ static bool32 vrRenderEyes(XrTime displayTime)
                                       0, 0, vr.eyeWidth, vr.eyeHeight,
                                       VR_GL_COLOR_BUFFER_BIT, VR_GL_NEAREST);
             }
+            if (eye == 0)
+            {
+                vrMirrorCaptureEye(vr.eyeFbo[eye]);
+            }
             /* already in the swapchain image; back to the window for the
                rest of the frame */
             vr.rawBindFramebuffer(VR_GL_FRAMEBUFFER, 0);
@@ -7504,6 +7751,10 @@ static bool32 vrRenderEyes(XrTime displayTime)
         {
             glFlush();
             vrBlitEye(eye, imageIndex);
+            if (eye == 0)
+            {
+                vrMirrorCaptureEye(0);
+            }
         }
         xrReleaseSwapchainImage(vr.eyeSwapchain[eye], &releaseInfo);
 
@@ -7515,6 +7766,7 @@ static bool32 vrRenderEyes(XrTime displayTime)
         vr.projViews[eye].subImage.imageRect.extent.width = vr.eyeWidth;
         vr.projViews[eye].subImage.imageRect.extent.height = vr.eyeHeight;
     }
+    vrMirrorPresent();
 
     {
         GLint endModelDepth = 0, endProjectionDepth = 0;
@@ -7574,6 +7826,7 @@ bool32 vrInit(sdword width, sdword height)
     vr.attackGestureHand = -1;
     vr.boxHand = -1;
     vr.attackViaBack = FALSE;
+    vr.lastGroup = -1;
     vr.pointerHand = -1;
     vr.viewMode = VR_VIEW_TABLE;
     vr.wheelPointSlot = -1;
@@ -7781,6 +8034,7 @@ static void vrCopyFrame(uint32_t imageIndex)
                           VR_GL_COLOR_BUFFER_BIT, VR_GL_NEAREST);
     error = vr.rawGetError();
     vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, 0);
+    vrMirrorCaptureHud();
     if (hadScissor)
     {
         glEnable(GL_SCISSOR_TEST);

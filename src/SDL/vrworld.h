@@ -275,6 +275,10 @@ bool32 vrWorldSelectionAddType(sdword shiptype);
 bool32 vrWorldSelectionRemoveShip(void* ship);
 bool32 vrWorldSelectionOnlyShip(void* ship);
 bool32 vrWorldSelectionClear(void);
+/* PC VR 0.12: select every combat ship in view; next non-empty saved group
+   after 'after' in keyboard order (1..9, 0), -1 when there are none */
+bool32 vrWorldSelectCombat(void);
+sdword vrWorldNextGroup(sdword after);
 
 /* Which manager is open, for diagnostics ("none" when none is) */
 char const* vrWorldManagerName(void);
