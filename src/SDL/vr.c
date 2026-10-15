@@ -117,6 +117,7 @@
 #define VR_KEYS_WIN_W      340
 #define VR_KEYS_WIN_H      200
 #define VR_KEYS_WIDTH      0.17f
+#define VR_MOVE_TAP_NS     400000000LL /* A shorter than this latches the move */
 #define VR_TABLET_FAINT    0.35f /* tablet opacity when not in use (PC VR 0.13) */
 
 /* Command wheel. Fixed slots, always the same count, never reordered and
@@ -491,6 +492,8 @@ typedef struct {
     XrTime       groupsPressTime;
     bool32       groupsHoldDone;
     sdword       lastGroup;
+    sdword       moveToggleStage;   /* 1 A down, 2 latched by a tap */
+    XrTime       movePressTime;
     bool32       tabletLooked;      /* the head is facing the tablet */
     real32       tabletFade;        /* 1 solid .. VR_TABLET_FAINT */
     Uint32       noticeUntilMs;     /* "Orders unavailable" shown until */
@@ -2953,7 +2956,7 @@ static void vrCardDrawControls(vrcard const* card, sdword top)
         {"Trigger on enemy",     "attack it"},
         {attackKey,              "attack what you point at"},
         {attackHold,             "attack box (red)"},
-        {"Hold A, aim, let go",  "move there"},
+        {"A, aim, A",           "move there (or hold A)"},
         {"  stick up/down",      "higher / lower"},
         {"B",                    "cancel / back"},
         {"Stick left/right",     "turn"},
@@ -4298,13 +4301,13 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
             vrKeysLabel(lx, cy - 40, "Y", "sensor view");
             vrKeysLabel(lx, cy - 40 + lh + 4, "X", "attack (hold: box)");
             vrKeysLabel(lx, cy - 40 + 2 * (lh + 4), "B", "back / cancel");
-            vrKeysLabel(lx, cy - 40 + 3 * (lh + 4), "A", "move (hold, aim, let go)");
+            vrKeysLabel(lx, cy - 40 + 3 * (lh + 4), "A", "move: tap, aim, tap");
         }
         else
         {
             vrKeysButton(cx - 14, cy + 12, "A", TRUE);
             vrKeysButton(cx + 14, cy - 12, "B", TRUE);
-            vrKeysLabel(lx, cy - 30, "A", "move (hold, aim, let go)");
+            vrKeysLabel(lx, cy - 30, "A", "move: tap, aim, tap");
             vrKeysLabel(lx, cy - 30 + lh + 4, "B", "back / cancel");
             vrKeysLabel(lx, cy - 30 + 2 * (lh + 4), "", "  nothing to cancel:");
             vrKeysLabel(lx, cy - 30 + 3 * (lh + 4), "", "  attack (hold: box)");
@@ -6195,6 +6198,8 @@ static void vrUpdateInput(XrTime time)
                     if (vrWorldMoveBegin((sdword)hand))
                     {
                         vr.contextGestureMode = VR_CONTEXT_MOVE;
+                        vr.moveToggleStage = 1;
+                        vr.movePressTime = time;
                         vr.moveDepthInput = 0.0f;
                         vr.moveDepthHeld = 0.0f;
                         vrHapticPulse(hand, 0.24f, 26000000);
@@ -6224,6 +6229,21 @@ static void vrUpdateInput(XrTime time)
                     }
                 }
             }
+        }
+        /* PC VR 0.13.1: A is a toggle as well as a hold. A quick tap starts
+           the move preview and leaves it running - aim, set the height,
+           draw a path - and a second tap sends it. Held past a moment, it
+           works as before: let go to send. B cancels either way. */
+        else if (!context[hand] && vr.prevContext[hand]
+                 && vr.contextGestureHand == (sdword)hand
+                 && vr.contextGestureMode == VR_CONTEXT_MOVE
+                 && vr.moveToggleStage == 1
+                 && time - vr.movePressTime < vrTestScaled(VR_MOVE_TAP_NS))
+        {
+            vr.moveToggleStage = 2;                         //wait for the second tap
+            vrHapticPulse(hand, 0.14f, 12000000);
+            SDL_Log("VR: hand %u move preview latched (tap A again to send)",
+                    (unsigned)hand);
         }
         else if (!context[hand] && vr.prevContext[hand]
                  && vr.contextGestureHand == (sdword)hand)
@@ -6307,10 +6327,15 @@ static void vrUpdateInput(XrTime time)
             vr.contextGestureMode = VR_GESTURE_NONE;
             vr.moveDepthInput = 0.0f;
             vr.moveDepthHeld = 0.0f;
+            vr.moveToggleStage = 0;
         }
         vr.prevContext[hand] = context[hand];
     }
 
+    if (vr.contextGestureMode != VR_CONTEXT_MOVE)
+    {
+        vr.moveToggleStage = 0;                             //cancelled or done
+    }
     if (vr.contextGestureMode == VR_CONTEXT_MOVE
         && vr.contextGestureHand >= 0 && vrWorldMoveActive())
     {

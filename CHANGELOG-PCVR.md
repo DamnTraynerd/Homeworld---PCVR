@@ -2,9 +2,16 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.13"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.13.1"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.13.1 — tap A to move
+- **A is now a toggle.** Tap A to start a move; the ghost follows your
+  laser with A released, so you can aim, set the height with the right
+  stick and draw a path with the trigger at your leisure. Tap A again to
+  send them (on an object: go to it, dock, harvest or attack, as before).
+  B cancels. Holding A and letting go still works the old way.
 
 ## 0.13 — button map, easier aiming, clearer views
 From testing skirmish and the campaign in the simulator.
