@@ -2,9 +2,19 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.15.1"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.15.2"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.15.2 — tidy-up
+- **Steady zoom on the sensor map**: how far you can zoom out is now
+  measured from your fleet, so gliding to the edge of the map no longer
+  lets you zoom out further than from the middle.
+- **Smaller log file**: the detailed debugging lines are now off unless
+  switched on (set HW_VR_DEBUG=1 before starting the game).
+- Old code nothing used any more was removed (the original laser-sweep
+  selection, the old point-and-jump, and four other unused functions).
+  Nothing you see in game changes.
 
 ## 0.15.1 — gliding on the sensor map
 - **The left stick now actually moves the sensor map.** The view was being

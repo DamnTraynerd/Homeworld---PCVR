@@ -79,7 +79,6 @@ bool32 vrWorldSelectType(sdword hand, bool32 additive);
 
 /* Sweep (band-box replacement): while active, player ships near the
    hand's ray accumulate into a preview; commit applies to selSelected. */
-void vrWorldSweepBegin(sdword hand);
 bool32 vrWorldSweepCommit(sdword hand, bool32 additive);
 void vrWorldSweepCancel(void);
 
@@ -155,7 +154,6 @@ bool32 vrWorldPathFinishStroke(void);   /* trigger released: build waypoints */
 bool32 vrWorldPathCommit(void);         /* A/X released: fly it */
 void   vrWorldPathCancel(void);
 bool32 vrWorldPathDrawing(void);
-bool32 vrWorldPathActive(void);         /* a committed path is being flown */
 sdword vrWorldPathPointCount(void);
 
 /* A stroke has been drawn and is waiting to be committed. NOT the same as
@@ -175,7 +173,6 @@ bool32 vrWorldPathPending(void);
    tick - so panning would fight the focus stack every frame. Looking
    somewhere else is done by focusing on something, which the command wheel
    and fleet cycling both expose. */
-real32 vrWorldCameraOrbit(real32 deltaYaw, real32 deltaPitch);
 real32 vrWorldCameraZoom(real32 ratio);
 void vrWorldCameraFocusSelection(void);
 
@@ -238,7 +235,6 @@ real32 vrWorldSensorsSpan(void);
 real32 vrWorldSensorsViewMetres(void);
 
 /* Cycle the camera focus through the player's fleet (+1 next / -1 prev) */
-void vrWorldFocusCycle(sdword step);
 
 /* Draw the VR overlays (aim rays, hover ring, selection rings, move disc)
    in game-world space. Called inside each per-eye render pass, after
@@ -261,16 +257,15 @@ void   vrWorldSetAimAssist(real32 coneTan);
 
 /* PC VR 0.10 navigation and moves. */
 bool32 vrWorldMoveSnapped(void);
-real32 vrWorldMoveHeight(void);
 /* Glide the camera's focus across the flat movement plane. forward/right are
    stick deflections (-1..1) relative to a heading turned yawFromView radians
    from the view's own forward (positive = left). */
+unsigned vrDebugInterval(void);   /* 120 with HW_VR_DEBUG set, else huge */
 void   vrWorldGlideStop(void);   /* PC VR 0.15.1 */
 void   vrWorldGlide(real32 forward, real32 right, real32 yawFromView, real32 seconds);
 /* Fly the camera's focus to whatever the hand's beam is on: a ship focuses
    on it; anything else, or empty space, moves the focus point there. From
    the sensor view this also returns to the normal view. */
-bool32 vrWorldJump(sdword hand);
 /* PC VR 0.15: right stick click - follow the selection (FALSE if none) */
 bool32 vrWorldFollowSelection(void);
 /* Called by the camera each tick: TRUE (and the point) while the focus is

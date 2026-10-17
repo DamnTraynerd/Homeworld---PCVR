@@ -101,7 +101,9 @@ extern bool32 gameIsRunning;                                //Globals.c
 #define VRW_RAY_LENGTH     100000.0f
 #define VRW_CURSOR_MIN     400.0f   /* nearest the cursor may sit: 50 units is
                                        5cm of hologram, i.e. inside the hand */
-#define VRW_DEBUG_INTERVAL 120
+/* PC VR 0.15.2: the periodic VRDBG dumps are opt-in (HW_VR_DEBUG=1); off,
+   only the first frame's set is written, which keeps the log small */
+#define VRW_DEBUG_INTERVAL (vrDebugInterval())
 
 /* Freehand path drawing */
 #define VRW_PATH_MAX_SAMPLES 64     /* raw swept points before decimation */
@@ -1645,57 +1647,6 @@ static void vrwSweepTrailRecord(vrwray const* ray)
     }
 }
 
-/* Sweep-select brush. This is the VR stand-in for the desktop band-box, so
-   it behaves like one: every selectable player ship the beam passes over
-   joins the preview - not just the nearest - and the capture radius widens
-   with distance exactly as a screen-space box does with depth. Painting
-   across a cluster therefore takes the whole cluster in one pass. */
-static void vrwSweepAccumulate(vrwray const* ray)
-{
-    Node* node;
-
-    vrwSweepTrailRecord(ray);
-
-    for (node = universe.RenderList.head;
-         node != NULL && vrw.sweepPreview.numShips < COMMAND_MAX_SHIPS;
-         node = node->next)
-    {
-        SpaceObjRotImpTarg* obj = (SpaceObjRotImpTarg*)listGetStructOfNode(node);
-        vector toObj;
-        real32 radius, tCentre, distSqr;
-
-        if (!vrwPlayerShipSelectable(obj))
-        {
-            continue;
-        }
-        vecSub(toObj, obj->collInfo.collPosition, ray->origin);
-        tCentre = vecDotProduct(toObj, ray->dir);
-        if (tCentre < 0.0f)
-        {
-            continue;                                       //behind the controller
-        }
-        radius = vrwHullRadius(obj);
-        {
-            real32 margin = radius * (VRW_SWEEP_MARGIN - 1.0f);
-
-            /* same absolute cap as aiming: otherwise brushing anywhere near a
-               capital ship always drags it into the group */
-            radius += margin > VRW_PICK_MARGIN_MAX ? VRW_PICK_MARGIN_MAX : margin;
-        }
-        radius += tCentre * VRW_SWEEP_CONE_TAN;
-        distSqr = vecMagnitudeSquared(toObj) - tCentre * tCentre;
-        if (distSqr > radius * radius)
-        {
-            continue;
-        }
-        if (!selShipInSelection(vrw.sweepPreview.ShipPtr,
-                                vrw.sweepPreview.numShips, (Ship*)obj))
-        {
-            vrw.sweepPreview.ShipPtr[vrw.sweepPreview.numShips++] = (Ship*)obj;
-        }
-    }
-}
-
 /* Same brush as selection sweeping, aimed at things to shoot rather than
    things to command, so "paint over them" feels identical either way. */
 static void vrwTargetSweepAccumulate(vrwray const* ray)
@@ -1829,10 +1780,6 @@ bool32 vrWorldSetRay(sdword hand, real32 const origin[3], real32 const dir[3], b
                 backLocalDir.x, backLocalDir.y, backLocalDir.z, dirDot);
     }
 
-    if (vrw.sweepActive && hand == vrw.sweepHand)
-    {
-        vrwSweepAccumulate(ray);
-    }
     if (vrw.targetSweepActive && vrw.targetSweepPainting
         && hand == vrw.targetSweepHand)
     {
@@ -2081,16 +2028,6 @@ static real32 vrwSweepReachFor(sdword hand)
     vecSub(toFleet, selCentrePoint, ray->origin);
     reach = vecDotProduct(toFleet, ray->dir);
     return reach > 1000.0f ? reach : 3.0f * vrw.scale;      //else 3m of hologram
-}
-
-void vrWorldSweepBegin(sdword hand)
-{
-    vrw.sweepActive = TRUE;
-    vrw.sweepHand = hand;
-    vrw.sweepPreview.numShips = 0;
-    vrw.sweepTrailCount = 0;
-
-    vrw.sweepReach = vrwSweepReachFor(hand);
 }
 
 bool32 vrWorldSweepCommit(sdword hand, bool32 additive)
@@ -2755,11 +2692,6 @@ bool32 vrWorldMoveSnapped(void)
     return vrw.moveActive && vrw.moveSnapped;
 }
 
-real32 vrWorldMoveHeight(void)
-{
-    return vrw.moveHeight;
-}
-
 real32 vrWorldCursorDist(void)
 {
     return vrw.cursorDist;
@@ -3175,11 +3107,6 @@ bool32 vrWorldPathDrawing(void)
     return vrw.pathDrawing;
 }
 
-bool32 vrWorldPathActive(void)
-{
-    return vrw.pathActive;
-}
-
 sdword vrWorldPathPointCount(void)
 {
     return vrw.pathCount;
@@ -3458,25 +3385,6 @@ static void vrwCameraTouched(sdword flags)
     }
 }
 
-real32 vrWorldCameraOrbit(real32 deltaYaw, real32 deltaPitch)
-{
-    real32 beforeDecl, applied;
-
-    if (vrwCameraLocked())
-    {
-        return deltaPitch;
-    }
-    cameraRotAngle(vrwRememberCamera(), deltaYaw);          //yaw never clamps
-    cameraRotAngle(vrwActualCamera(), deltaYaw);
-
-    beforeDecl = vrwActualCamera()->declination;
-    cameraRotDeclination(vrwRememberCamera(), deltaPitch);
-    cameraRotDeclination(vrwActualCamera(), deltaPitch);
-    applied = vrwActualCamera()->declination - beforeDecl;
-    vrwCameraTouched(CAM_USER_MOVED);
-    return deltaPitch - applied;                            //clamp residual
-}
-
 real32 vrWorldCameraZoom(real32 ratio)
 {
     real32 before, appliedRatio;
@@ -3701,13 +3609,56 @@ bool32 vrWorldToggleSensors(void)
     Outputs     :
     Return      : radius in game units, always positive
 ----------------------------------------------------------------------------*/
+/* PC VR 0.15.2: the middle of the player's own forces - the Mothership if
+   there is one, else the average of their ships, else the camera's lookat */
+static void vrwSensorsFleetCentre(vector* out)
+{
+    Node* node;
+    sdword n = 0;
+    Player* me = universe.curPlayerPtr;
+
+    if (me != NULL && me->PlayerMothership != NULL
+        && !(me->PlayerMothership->flags & SOF_Dead))
+    {
+        *out = me->PlayerMothership->posinfo.position;
+        return;
+    }
+    out->x = out->y = out->z = 0.0f;
+    for (node = universe.ShipList.head; node != NULL; node = node->next)
+    {
+        Ship* ship = (Ship*)listGetStructOfNode(node);
+
+        if (me != NULL && ship->playerowner == me && !(ship->flags & SOF_Dead))
+        {
+            vecAddTo(*out, ship->posinfo.position);
+            n++;
+        }
+    }
+    if (n > 0)
+    {
+        out->x /= (real32)n;
+        out->y /= (real32)n;
+        out->z /= (real32)n;
+    }
+    else
+    {
+        *out = mrCamera->lookatpoint;
+    }
+}
+
 real32 vrWorldSensorsSpan(void)
 {
     Node* node;
     real32 span = (smZoomMin + smZoomMax) / 2.0f * smWorldPlaneDistanceFactor;
     sdword sensorLevel = universe.curPlayerPtr != NULL
                        ? universe.curPlayerPtr->sensorLevel : 0;
-    vector const* look = &mrCamera->lookatpoint;
+    vector anchor;
+    vector const* look = &anchor;
+
+    /* PC VR 0.15.2: measured from the fleet, not from where the camera is
+       looking - gliding the map to its edge used to let the zoom go further
+       out than it could from the middle */
+    vrwSensorsFleetCentre(&anchor);
 
     for (node = universe.collBlobList.head; node != NULL; node = node->next)
     {
@@ -3794,41 +3745,6 @@ bool32 vrWorldSensorsZoom(real32 ratio)
        main camera is, which is the whole point of it */
     cameraZoom(&smCamera, ratio, FALSE);
     return FALSE;
-}
-
-/* Cycle the camera focus through the player's fleet (step = +1 / -1).
-   Selection is untouched; this is pure traversal. */
-void vrWorldFocusCycle(sdword step)
-{
-    static sdword cycleIndex = 0;
-    Ship* ships[256];
-    sdword count = 0;
-    Node* node;
-    MaxSelection one;
-
-    if (!vrw.worldValid)
-    {
-        return;
-    }
-    for (node = universe.ShipList.head; node != NULL && count < 256; node = node->next)
-    {
-        Ship* ship = (Ship*)listGetStructOfNode(node);
-
-        if (ship->playerowner == universe.curPlayerPtr && !(ship->flags & SOF_Dead)
-            && ship->shiptype != Drone)
-        {
-            ships[count++] = ship;
-        }
-    }
-    if (count == 0)
-    {
-        return;
-    }
-    cycleIndex = (cycleIndex + step % count + count) % count;
-    one.numShips = 1;
-    one.ShipPtr[0] = ships[cycleIndex];
-    ccFocus(&universe.mainCameraCommand, (FocusCommand*)&one);
-    tutGameMessage("KB_Focus");
 }
 
 /*-----------------------------------------------------------------------------
@@ -4100,94 +4016,6 @@ static bool32 vrwRayPlane(vrwray const* ray, real32 z, real32 maxT, vector* out)
     out->x = ray->origin.x + ray->dir.x * t;
     out->y = ray->origin.y + ray->dir.y * t;
     out->z = z;
-    return TRUE;
-}
-
-bool32 vrWorldJump(sdword hand)
-{
-    vrwray const* ray;
-    Camera* cam = vrwRememberCamera();
-    SpaceObjRotImpTarg* hover;
-    vector point;
-    bool32 havePoint = FALSE;
-    MaxSelection one;
-    FocusCommand* ships = NULL;
-
-    if (hand < 0 || hand > 1 || !vrw.worldValid || vrwCameraLocked())
-    {
-        return FALSE;
-    }
-    ray = &vrw.ray[hand];
-    if (!ray->valid)
-    {
-        return FALSE;
-    }
-    hover = ray->hover;
-    /* PC VR 0.14: small ships are hard to land the beam on exactly; take
-       the nearest ship close to the beam, as the attack button does */
-    if (!vrw.sensorsOverlay
-        && (hover == NULL || hover->objtype != OBJ_ShipType))
-    {
-        SpaceObjRotImpTarg* nearShip = vrwNearestShipToRay(ray, FALSE);
-
-        if (nearShip != NULL)
-        {
-            hover = nearShip;
-        }
-    }
-
-    if (hover != NULL && hover->objtype == OBJ_ShipType && !(hover->flags & SOF_Dead))
-    {
-        one.numShips = 1;
-        one.ShipPtr[0] = (Ship*)hover;
-        ships = (FocusCommand*)&one;
-    }
-    else if (vrw.sensorsOverlay && ray->hoverBlob != NULL
-             && ray->hoverBlob->blobShips != NULL
-             && ray->hoverBlob->blobShips->numShips > 0)
-    {
-        ships = (FocusCommand*)ray->hoverBlob->blobShips;
-    }
-    else if (hover != NULL && !(hover->flags & SOF_Dead))
-    {
-        point = hover->collInfo.collPosition;
-        havePoint = TRUE;
-    }
-    else
-    {
-        real32 z = vrw.sensorsOverlay ? vrw.sensorLookat.z : cam->lookatpoint.z;
-        real32 reach = (vrw.sensorsOverlay ? vrw.sensorDistance : cam->distance) * 6.0f;
-
-        havePoint = vrwRayPlane(ray, z, reach, &point);
-    }
-    if (ships == NULL && !havePoint)
-    {
-        return FALSE;
-    }
-
-    /* from the sensor view: come back down to the normal view, there */
-    if (vrw.sensorsOverlay)
-    {
-        vrWorldToggleSensors();
-    }
-    if (ships != NULL)
-    {
-        ccFocus(&universe.mainCameraCommand, ships);
-        tutGameMessage("KB_Focus");
-        /* the view now follows this ship (Homeworld's focus); turning the
-           right stick orbits it, zooming closes in on it, and gliding with
-           the left stick lets go */
-        vrw.followShip = ships->numShips == 1 ? (void*)ships->ShipPtr[0] : NULL;
-        SDL_Log("VR: jump to %d ship(s)%s", (int)ships->numShips,
-                vrw.followShip != NULL ? " - following it" : "");
-    }
-    else
-    {
-        vrwFreeLookStart();
-        vrwClampToAllies(&point);
-        vrw.freeTarget = point;
-        SDL_Log("VR: jump to point (%.0f %.0f %.0f)", point.x, point.y, point.z);
-    }
     return TRUE;
 }
 
@@ -5099,7 +4927,7 @@ void vrWorldDrawOverlays(void)
        that is what gets drawn - a box would misstate which ships are actually
        inside it. Rings down the ray show the capture volume, and the trail of
        recent far-edge positions shows the region already swept. */
-    if ((vrw.sweepActive || (vrw.targetSweepActive && vrw.targetSweepPainting))
+    if (((vrw.targetSweepActive && vrw.targetSweepPainting))
         && vrw.sweepHand >= 0
         && vrw.ray[vrw.sweepHand].valid && vrw.sweepReach > 0.0f)
     {

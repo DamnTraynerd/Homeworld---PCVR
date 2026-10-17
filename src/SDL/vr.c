@@ -144,7 +144,18 @@
 
 #define VR_EYE_COUNT   2
 
-#define VR_DEBUG_INTERVAL 120
+/* PC VR 0.15.2: periodic VRDBG dumps only with HW_VR_DEBUG=1 */
+unsigned vrDebugInterval(void)
+{
+    static int on = -1;
+
+    if (on < 0)
+    {
+        on = getenv("HW_VR_DEBUG") != NULL;
+    }
+    return on ? 120u : 0x7fffffffu;
+}
+#define VR_DEBUG_INTERVAL (vrDebugInterval())
 
 #define VR_GESTURE_NONE          0
 #define VR_SELECT_PANEL          1
