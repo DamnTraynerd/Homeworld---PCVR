@@ -270,6 +270,8 @@ void   vrWorldGlide(real32 forward, real32 right, real32 yawFromView, real32 sec
    on it; anything else, or empty space, moves the focus point there. From
    the sensor view this also returns to the normal view. */
 bool32 vrWorldJump(sdword hand);
+/* PC VR 0.15: right stick click - follow the selection (FALSE if none) */
+bool32 vrWorldFollowSelection(void);
 /* Called by the camera each tick: TRUE (and the point) while the focus is
    being steered by glide or jump rather than by the focus stack. */
 bool32 vrWorldFreeLookat(void* stackEntry, real32 out[3]);

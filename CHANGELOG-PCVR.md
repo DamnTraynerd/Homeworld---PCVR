@@ -2,9 +2,28 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.14"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.15"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.15 — from the second skirmish playtest
+- **Right stick click follows your selection** and nothing else: the view
+  locks onto the selected ships and the right stick orbits them. With
+  nothing selected it does nothing, and it no longer jumps to whatever the
+  laser is near. From the sensor view it also takes you back down to them.
+- **Left stick click from the sensor view** takes you back to the normal
+  view on your selection, and the green coverage spheres go with it.
+- **Gentler gliding**: the left stick eases in and out, is softer near the
+  centre, and is slower when pulled right back on the sensor map. The
+  sensor view no longer re-centres on your selection as you zoom.
+- **Sensor view**: the laser stops at the map instead of shooting off into
+  the distance; asteroids and other resources show as amber dots; the green
+  coverage is much fainter; ship icons are smaller with a dark edge so
+  they read against the nebulae; your Mothership has its own ringed marker.
+- **Pointer dot**: a small dot shows exactly where the laser meets the
+  tablet or the command wheel.
+- **Warships only**: holding left d-pad left no longer picks up the Carrier
+  or Resource Collectors.
 
 ## 0.14 — from the first skirmish playtest
 - **Orders tab on the tablet**: Build, Research, Launch and Hyperspace;

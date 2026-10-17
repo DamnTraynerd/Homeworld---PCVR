@@ -492,6 +492,8 @@ typedef struct {
     XrTime       groupsPressTime;
     bool32       groupsHoldDone;
     sdword       lastGroup;
+    bool32       cardPointValid[VR_CARD_COUNT];   /* PC VR 0.15: laser dot on cards */
+    real32       cardPointX[VR_CARD_COUNT], cardPointY[VR_CARD_COUNT];
     sdword       ordersArmed;       /* Scuttle/Kamikaze waiting for a second tap */
     Uint32       ordersArmedUntilMs;
     sdword       moveToggleStage;   /* 1 A down, 2 latched by a tap */
@@ -2975,7 +2977,7 @@ static void vrCardDrawControls(vrcard const* card, sdword top)
         {"B",                    "cancel / back"},
         {"Stick left/right",     "turn"},
         {"Stick up/down",        "zoom (out: sensors)"},
-        {"Click stick",          "jump there (on a ship: follow it)"},
+        {"Click stick",          "follow the selection (orbit)"},
         {vr.pauseOnDpad ? "Y" : "", vr.pauseOnDpad ? "sensor view" : NULL},
         {"",                     NULL},
         {"LEFT HAND  commands",  NULL},
@@ -4293,6 +4295,7 @@ static bool32 vrUpdateShipList(XrTime time, bool32 triggerPressed, real32 stickY
     vrlistitem item;
     bool32 changed = FALSE;
 
+    vr.cardPointValid[VR_CARD_TABLET] = FALSE;
     if (!card->poseValid || !vrCardRayHit(card, VR_HAND_RIGHT, time, &x, &y, &t))
     {
         vr.listHover = -1;
@@ -4300,6 +4303,9 @@ static bool32 vrUpdateShipList(XrTime time, bool32 triggerPressed, real32 stickY
         return FALSE;
     }
     vrWorldSetRayLimit(VR_HAND_RIGHT, t);
+    vr.cardPointValid[VR_CARD_TABLET] = TRUE;
+    vr.cardPointX[VR_CARD_TABLET] = x;
+    vr.cardPointY[VR_CARD_TABLET] = y;
 
     /* the stick scrolls while the ray is on the list */
     if (vr.tabletTab == VR_TAB_SHIPS && (stickY > 0.3f || stickY < -0.3f))
@@ -4469,7 +4475,7 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
         }
         vrKeysButton(cx, 168, "S", TRUE);
         vrKeysLabel(lx, 150, "Stk", "turn / zoom");
-        vrKeysLabel(lx, 150 + lh + 4, "", "click: jump / follow a ship");
+        vrKeysLabel(lx, 150 + lh + 4, "", "click: follow selection");
     }
     else
     {
@@ -4556,6 +4562,21 @@ static void vrCardRender(sdword index, uint32_t imageIndex)
             {
                 glDisable(GL_BLEND);
             }
+        }
+    }
+    /* PC VR 0.15: where the laser meets the card. The headset draws cards
+       over the 3D world, so the beam itself is hidden behind them. */
+    {
+        bool32 hit = index == VR_CARD_WHEEL ? vr.wheelPointHit
+                   : vr.cardPointValid[index];
+
+        if (hit)
+        {
+            sdword px = (sdword)vr.cardPointX[index], py = (sdword)vr.cardPointY[index];
+
+            primCircleSolid2(px, py, 7, 12, colRGB(10, 16, 24));
+            primCircleSolid2(px, py, 5, 12, colRGB(120, 230, 255));
+            primCircleSolid2(px, py, 2, 8, colRGB(255, 255, 255));
         }
     }
     fontMakeCurrent(previousFont);
@@ -5388,6 +5409,8 @@ static bool32 vrUpdateWheelPointer(XrTime time, bool32 triggerDown,
     /* same geometry vrCardDrawWheel lays out */
     x = u * (real32)card->winWidth;
     y = v * (real32)card->winHeight;
+    vr.cardPointX[VR_CARD_WHEEL] = x;
+    vr.cardPointY[VR_CARD_WHEEL] = y;
     dx = x - (real32)(card->winWidth / 2);
     dy = y - (real32)(card->winHeight / 2);
     span = (real32)(card->winWidth < card->winHeight ? card->winWidth : card->winHeight);
@@ -5880,16 +5903,29 @@ static void vrUpdateInput(XrTime time)
         {
             /* PC VR 0.10: the left stick glides the view's focus across the
                flat movement plane, in the direction the player is facing. */
-            if (lx * lx + ly * ly > 0.0225f)
             {
+                /* PC VR 0.15: called every frame, so the glide can ease in
+                   and out; a curved response gives fine control near the
+                   centre of the stick */
                 XrPosef head;
                 real32 yawFromView = 0.0f;
+                real32 mag = sqrtf(lx * lx + ly * ly);
+                real32 gx = 0.0f, gy = 0.0f;
 
+                if (mag > 0.15f)
+                {
+                    real32 k = (mag - 0.15f) / 0.85f;
+
+                    k = (k > 1.0f ? 1.0f : k);
+                    k = k * sqrtf(k) / mag;                 //response ^1.5
+                    gx = lx * k;
+                    gy = ly * k;
+                }
                 if (vrLocateHead(time, &head))
                 {
                     yawFromView = vrHeadYaw(head) - vr.viewYaw;
                 }
-                vrWorldGlide(ly * vrSettingGlideScale(), lx * vrSettingGlideScale(),
+                vrWorldGlide(gy * vrSettingGlideScale(), gx * vrSettingGlideScale(),
                              yawFromView, deltaSeconds);
             }
         }
@@ -6868,11 +6904,16 @@ static void vrUpdateInput(XrTime time)
                     }
                     else
                     {
-                        bool32 jumped = vrWorldJump(VR_HAND_RIGHT);
+                        /* PC VR 0.15: follows the selection only - never
+                           whatever the laser happens to be near. Nothing
+                           selected, nothing happens. */
+                        bool32 followed = vrWorldFollowSelection();
 
                         vr.zoomLatched = TRUE;
-                        vrHapticPulse(hand, jumped ? 0.34f : 0.10f,
-                                      jumped ? 30000000 : 12000000);
+                        vrHapticPulse(hand, followed ? 0.34f : 0.10f,
+                                      followed ? 30000000 : 12000000);
+                        SDL_Log("VR: right stick click - follow selection %s",
+                                followed ? "on" : "(nothing selected)");
                     }
                 }
                 continue;

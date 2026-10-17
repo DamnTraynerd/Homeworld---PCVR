@@ -131,6 +131,9 @@ extern bool32 gameIsRunning;                                //Globals.c
 #define VRW_SENSOR_BLOB_COLOR colRGB(90, 120, 220)
 #define VRW_SENSOR_OPEN_MIN    20000.0f  /* sensor view opens at least this wide */
 #define VRW_SENSOR_COVER_COLOR colRGB(70, 200, 110)  /* space your sensors cover */
+#define VRW_SENSOR_COVER_SHELL colRGB(28, 78, 44)    /* its wire globe: dim (0.15) */
+#define VRW_SENSOR_COVER_ALPHA 34                    /* its glow: a tint, not a lamp */
+#define VRW_SENSOR_RESOURCE_COLOR colRGB(214, 150, 70)
 #define VRW_PROX_RING_COLOR    colRGB(90, 220, 235)  /* Proximity Sensor range */
 #define VRW_SENSOR_GLOW_ALPHA    110    /* additive, so this goes a long way */
 #define VRW_SENSOR_GLOW_SEGMENTS 20
@@ -152,7 +155,7 @@ extern bool32 gameIsRunning;                                //Globals.c
 #define VRW_SENSOR_FLASH_PERIOD  0.28f   /* seconds per half cycle */
 /* Class glyph size as a fraction of the view span, so it holds its apparent
    size however far the camera has been pulled back. */
-#define VRW_SENSOR_GLYPH_FRAC    0.010f
+#define VRW_SENSOR_GLYPH_FRAC    0.0075f  /* PC VR 0.15: smaller (was 0.010) */
 /* Camera range in the sensor view, as multiples of the span */
 #define VRW_SENSOR_ZOOM_MIN      0.06f
 #define VRW_SENSOR_ZOOM_MAX      3.0f
@@ -205,6 +208,8 @@ static struct {
     bool32  boxAttack;
     SpaceObjRotImpTarg* attackPreview;  /* what a tap of the attack button hits */
     void*   followShip;                 /* the ship a jump locked the view onto */
+    real32  glideVel[2];                /* eased glide velocity, game units/s */
+    bool32  glideInSensors;
     bool32  ordersRefused;              /* an order hit vrwOrdersBlocked */
 
     /* attack target sweep, during an order preview */
@@ -858,6 +863,31 @@ static bool32 vrwSelectAllVisible(void)
     return changed;
 }
 
+/* PC VR 0.15: a warship is a fighter, corvette, frigate, destroyer or heavy
+   cruiser that actually fights - the game gives an attack routine to
+   carriers, collectors and support ships too, which made "every warship"
+   pick them up */
+static bool32 vrwIsWarship(Ship const* ship)
+{
+    sdword cls = (sdword)ship->staticinfo->shipclass;
+
+    if (cls != CLASS_Fighter && cls != CLASS_Corvette && cls != CLASS_Frigate
+        && cls != CLASS_Destroyer && cls != CLASS_HeavyCruiser)
+    {
+        return FALSE;
+    }
+    switch (ship->shiptype)
+    {
+        case RepairCorvette: case SalCapCorvette: case AdvanceSupportFrigate:
+        case ResourceController: case DFGFrigate: case DefenseFighter:
+        case CloakGenerator: case GravWellGenerator: case ProximitySensor:
+        case SensorArray: case ResearchShip: case Probe:
+            return FALSE;
+        default:
+            return TRUE;
+    }
+}
+
 /* PC VR 0.12: every combat ship in view (anything that can attack),
    replacing the selection */
 bool32 vrWorldSelectCombat(void)
@@ -871,7 +901,7 @@ bool32 vrWorldSelectCombat(void)
     {
         SpaceObjRotImpTarg* obj = (SpaceObjRotImpTarg*)listGetStructOfNode(node);
 
-        if (vrwPlayerShipSelectable(obj) && ((Ship*)obj)->shiptype != Mothership)
+        if (vrwPlayerShipSelectable(obj) && vrwIsWarship((Ship*)obj))
         {
             all.ShipPtr[all.numShips++] = (Ship*)obj;
         }
@@ -893,8 +923,19 @@ bool32 vrWorldSelectCombat(void)
     }
     ioUpdateShipTotals();
     tutGameMessage("Game_SelectingRect");
-        vrwSelectionVoice();
-    SDL_Log("VR: selected %d combat ship(s)", (int)selSelected.numShips);
+    vrwSelectionVoice();
+    {
+        char names[256];
+        sdword i, used = 0;
+
+        names[0] = '\0';
+        for (i = 0; i < selSelected.numShips && used < (sdword)sizeof(names) - 40; i++)
+        {
+            used += snprintf(names + used, sizeof(names) - (size_t)used, "%s%s",
+                             i ? ", " : "", ShipTypeToStr(selSelected.ShipPtr[i]->shiptype));
+        }
+        SDL_Log("VR: selected %d combat ship(s): %s", (int)selSelected.numShips, names);
+    }
     return TRUE;
 }
 
@@ -3454,11 +3495,41 @@ real32 vrWorldCameraZoom(real32 ratio)
 
 void vrWorldCameraFocusSelection(void)
 {
+    /* PC VR 0.15: from the sensor view, come back down to the normal view
+       (which focuses the selection on the way) - focusing with the map still
+       drawn left its coverage spheres over the battle */
+    if (vrw.sensorsOverlay)
+    {
+        vrWorldToggleSensors();
+        return;
+    }
     if (vrw.worldValid && selSelected.numShips > 0)
     {
         ccFocus(&universe.mainCameraCommand, (FocusCommand*)&selSelected);
         tutGameMessage("KB_Focus");
     }
+}
+
+/* PC VR 0.15: the right stick click. Follows the selection - one ship is
+   locked on and orbited; several are framed together - and from the sensor
+   view comes back down to them. Nothing selected: does nothing. */
+bool32 vrWorldFollowSelection(void)
+{
+    if (!vrw.worldValid || selSelected.numShips == 0 || vrwCameraLocked())
+    {
+        return FALSE;
+    }
+    if (vrw.sensorsOverlay)
+    {
+        vrWorldToggleSensors();                     //exits focused on the selection
+    }
+    else
+    {
+        ccFocus(&universe.mainCameraCommand, (FocusCommand*)&selSelected);
+        tutGameMessage("KB_Focus");
+    }
+    vrw.followShip = selSelected.numShips == 1 ? (void*)selSelected.ShipPtr[0] : NULL;
+    return TRUE;
 }
 
 bool32 vrWorldSensorsActive(void)
@@ -3699,11 +3770,8 @@ bool32 vrWorldSensorsZoom(real32 ratio)
            lookat from its bounding box every tick, so anything set behind
            its back is gone by the next one. It sets a distance as well,
            which the per-frame hold then replaces with ours. */
-        if (ratio < 1.0f && selSelected.numShips > 0)
-        {
-            selCentrePointCompute();
-            vrw.sensorLookat = selCentrePoint;
-        }
+        /* (PC VR 0.15: it no longer re-centres on the selection when
+           zooming in - the jump was disorienting; pan with the left stick) */
         /* Applied here, on input, rather than held every frame - see
            vrWorldFrameBegin for why holding it was worse than the problem
            it solved. Both cameras together, with the user flags set, or
@@ -3895,10 +3963,34 @@ void vrWorldGlide(real32 forward, real32 right, real32 yawFromView, real32 secon
     gy = fx * s + fy * c;
     /* the same stick deflection covers the same share of the view at any
        zoom: speed follows the camera's distance */
-    speed = (vrw.sensorsOverlay ? vrw.sensorDistance : cam->distance) * 0.9f;
-    step.x = (gx * forward + gy * right) * speed * seconds;
-    step.y = (gy * forward - gx * right) * speed * seconds;
-    step.z = 0.0f;
+    /* PC VR 0.15: the sensor view moved at the same share of the camera
+       distance as the battle view, which on the map is most of the screen a
+       second - far too fast to steer. Slower there, and both ease in and
+       out instead of starting and stopping dead. */
+    speed = vrw.sensorsOverlay ? vrw.sensorDistance * 0.28f : cam->distance * 0.8f;
+    {
+        real32 tx = (gx * forward + gy * right) * speed;
+        real32 ty = (gy * forward - gx * right) * speed;
+        real32 ease = 1.0f - (real32)exp(-(double)seconds / 0.16);
+
+        if (vrw.glideInSensors != vrw.sensorsOverlay)
+        {
+            vrw.glideVel[0] = vrw.glideVel[1] = 0.0f;     //new frame of reference
+            vrw.glideInSensors = vrw.sensorsOverlay;
+        }
+        vrw.glideVel[0] += (tx - vrw.glideVel[0]) * ease;
+        vrw.glideVel[1] += (ty - vrw.glideVel[1]) * ease;
+        if (forward == 0.0f && right == 0.0f
+            && vrw.glideVel[0] * vrw.glideVel[0] + vrw.glideVel[1] * vrw.glideVel[1]
+               < (speed * 0.01f) * (speed * 0.01f))
+        {
+            vrw.glideVel[0] = vrw.glideVel[1] = 0.0f;
+            return;                                         //at rest: leave the camera alone
+        }
+        step.x = vrw.glideVel[0] * seconds;
+        step.y = vrw.glideVel[1] * seconds;
+        step.z = 0.0f;
+    }
 
     if (vrw.sensorsOverlay)
     {
@@ -4459,7 +4551,9 @@ void vrWorldDrawOverlays(void)
                shell per blob per eye for something the eye reads as a haze
                either way. */
             glBegin(GL_TRIANGLE_FAN);
-            glColor4ub(colRed(c), colGreen(c), colBlue(c), VRW_SENSOR_GLOW_ALPHA);
+            glColor4ub(colRed(c), colGreen(c), colBlue(c),
+                       (thisBlob != hovered && (thisBlob->flags & (BTF_Explored | BTF_ProbeDroid)))
+                       ? VRW_SENSOR_COVER_ALPHA : VRW_SENSOR_GLOW_ALPHA);
             glVertex3fv((GLfloat const*)&thisBlob->centre);
             for (seg = 0; seg <= VRW_SENSOR_GLOW_SEGMENTS; seg++)
             {
@@ -4490,7 +4584,7 @@ void vrWorldDrawOverlays(void)
                 continue;
             }
             glColor4ub(colRed(VRW_SENSOR_COVER_COLOR), colGreen(VRW_SENSOR_COVER_COLOR),
-                       colBlue(VRW_SENSOR_COVER_COLOR), 150);
+                       colBlue(VRW_SENSOR_COVER_COLOR), 70);
             glBegin(GL_LINE_LOOP);
             for (seg = 0; seg < 40; seg++)
             {
@@ -4505,6 +4599,43 @@ void vrWorldDrawOverlays(void)
             glEnd();
         }
         vrwProximityRingsDraw();
+
+        /* PC VR 0.15: resources. The map drew ships only, so asteroid
+           fields were invisible on it. Every rock and dust cloud as a fixed-
+           size amber-brown point with a dark edge, so they read at any zoom
+           and against any backdrop. (Resources were never secret in
+           Homeworld's sensor manager.) */
+        {
+            Node* rnode;
+            sdword pass;
+
+            glDisable(GL_TEXTURE_2D);
+            for (pass = 0; pass < 2; pass++)
+            {
+                glPointSize(pass == 0 ? 5.0f : 3.0f);
+                glBegin(GL_POINTS);
+                for (rnode = universe.ResourceList.head; rnode != NULL; rnode = rnode->next)
+                {
+                    SpaceObj* r = (SpaceObj*)listGetStructOfNode(rnode);
+                    color rc = VRW_SENSOR_RESOURCE_COLOR;
+
+                    if (r->flags & (SOF_Dead | SOF_Hide))
+                    {
+                        continue;
+                    }
+                    if (r->objtype != OBJ_AsteroidType)
+                    {
+                        rc = colRGB(190, 170, 130);                  //dust and gas: paler
+                    }
+                    if (pass == 0) glColor4ub(0, 0, 0, 200);
+                    else glColor4ub(colRed(rc), colGreen(rc), colBlue(rc), 255);
+                    glVertex3f(r->posinfo.position.x, r->posinfo.position.y,
+                               r->posinfo.position.z);
+                }
+                glEnd();
+            }
+            glPointSize(1.0f);
+        }
 
         /* Pings. These are how the game points at things - the objectives
            the first mission tells you to destroy, where a battle has broken
@@ -4611,7 +4742,7 @@ void vrWorldDrawOverlays(void)
             {
                 smBlobSphereDraw(thisBlob,
                                  (thisBlob->flags & (BTF_Explored | BTF_ProbeDroid))
-                                 ? VRW_SENSOR_COVER_COLOR : VRW_SENSOR_BLOB_COLOR,
+                                 ? VRW_SENSOR_COVER_SHELL : VRW_SENSOR_BLOB_COLOR,
                                  60, 10);
             }
 
@@ -4700,29 +4831,91 @@ void vrWorldDrawOverlays(void)
                     icon = toClassIcon[ship->staticinfo->shipclass];
                     if (icon != NULL && icon->nPoints > 1)
                     {
-                        sdword ip;
+                        /* PC VR 0.15: a dark edge under every glyph so it
+                           reads against nebulae */
+                        real32 gs = glyphSize;
+                        sdword ip, pass;
 
-                        glBegin(GL_LINE_LOOP);
-                        for (ip = icon->nPoints - 1; ip >= 0; ip--)
+                        for (pass = 0; pass < 2; pass++)
                         {
-                            real32 gx = icon->loc[ip].x * glyphSize;
-                            real32 gy = icon->loc[ip].y * glyphSize
-                                      * SM_IconAspectUndo;
-                            vector gv;
+                            glLineWidth(pass == 0 ? 3.0f : 1.3f);
+                            if (pass == 0) glColor4ub(0, 0, 0, 170);
+                            else glColor4ub(colRed(pc), colGreen(pc), colBlue(pc), 255);
+                            glBegin(GL_LINE_LOOP);
+                            for (ip = icon->nPoints - 1; ip >= 0; ip--)
+                            {
+                                real32 gx = icon->loc[ip].x * gs;
+                                real32 gy = icon->loc[ip].y * gs * SM_IconAspectUndo;
 
-                            gv.x = obj->posinfo.position.x
-                                 + camRight.x * gx + camUp.x * gy;
-                            gv.y = obj->posinfo.position.y
-                                 + camRight.y * gx + camUp.y * gy;
-                            gv.z = obj->posinfo.position.z
-                                 + camRight.z * gx + camUp.z * gy;
-                            glColor3ub(colRed(pc), colGreen(pc), colBlue(pc));
-                            glVertex3fv((GLfloat const*)&gv);
+                                VRW_SENSOR_V(gx, gy);
+                            }
+                            glEnd();
                         }
-                        glEnd();
+                        glLineWidth(1.0f);
                     }
                 }
             }
+        }
+
+        /* PC VR 0.15: your Mothership. The map keeps it out of the blobs
+           (it draws it as a model), so it never got a glyph; give it its
+           own unmistakable marker - a hexagon inside two rings, sized off
+           the fighter glyph so it scales with the others. */
+        if (universe.curPlayerPtr != NULL
+            && universe.curPlayerPtr->PlayerMothership != NULL
+            && !(universe.curPlayerPtr->PlayerMothership->flags & (SOF_Dead | SOF_Hide)))
+        {
+            SpaceObj* obj = (SpaceObj*)universe.curPlayerPtr->PlayerMothership;
+            toicon const* ref = toClassIcon[CLASS_Fighter];
+            real32 ext = 0.0f, r;
+            sdword ip, pass, ring, seg;
+            color pc = VRW_SENSOR_OWN_COLOR;
+
+            if (ref != NULL)
+            {
+                for (ip = 0; ip < ref->nPoints; ip++)
+                {
+                    real32 ex = (real32)fabs((double)ref->loc[ip].x);
+                    real32 ey = (real32)fabs((double)(ref->loc[ip].y * SM_IconAspectUndo));
+
+                    if (ex > ext) ext = ex;
+                    if (ey > ext) ext = ey;
+                }
+            }
+            if (ext <= 0.0f) ext = 1.0f;
+            r = glyphSize * ext * 2.2f;
+
+            glDisable(GL_TEXTURE_2D);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            for (pass = 0; pass < 2; pass++)
+            {
+                glLineWidth(pass == 0 ? 4.0f : 2.0f);
+                if (pass == 0) glColor4ub(0, 0, 0, 170);
+                else glColor4ub(colRed(pc), colGreen(pc), colBlue(pc), 255);
+                glBegin(GL_LINE_LOOP);
+                for (seg = 0; seg < 6; seg++)
+                {
+                    real32 a = (real32)seg * (2.0f * PI) / 6.0f + PI / 6.0f;
+
+                    VRW_SENSOR_V((real32)cos((double)a) * r, (real32)sin((double)a) * r);
+                }
+                glEnd();
+                for (ring = 0; ring < 2; ring++)
+                {
+                    real32 rr = r * (ring == 0 ? 1.45f : 1.75f);
+
+                    glBegin(GL_LINE_LOOP);
+                    for (seg = 0; seg < 32; seg++)
+                    {
+                        real32 a = (real32)seg * (2.0f * PI) / 32.0f;
+
+                        VRW_SENSOR_V((real32)cos((double)a) * rr, (real32)sin((double)a) * rr);
+                    }
+                    glEnd();
+                }
+            }
+            glLineWidth(1.0f);
         }
     }
 
@@ -4764,6 +4957,34 @@ void vrWorldDrawOverlays(void)
                2.5m and, zoomed in closer than that, visibly overshoots where
                the order would actually land. */
             length = vrw.cursorDist;
+        }
+        else if (vrw.sensorsOverlay)
+        {
+            /* PC VR 0.15: on the map, end the beam on what it points at -
+               a cluster, or the map's plane - and never far past the map */
+            vector hit;
+            real32 cap = 1.6f * vrw.scale;
+
+            length = cap;
+            if (ray->hoverBlob != NULL)
+            {
+                vector to;
+                real32 along;
+
+                vecSub(to, ray->hoverBlob->centre, ray->origin);
+                along = vecDotProduct(to, ray->dir);
+                if (along > 0.0f && along < length)
+                {
+                    length = along;
+                }
+            }
+            else if (vrwRayPlane(ray, 0.0f, cap, &hit))
+            {
+                vector to;
+
+                vecSub(to, hit, ray->origin);
+                length = fsqrt(vecMagnitudeSquared(to));
+            }
         }
         else
         {
