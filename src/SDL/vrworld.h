@@ -265,6 +265,7 @@ real32 vrWorldMoveHeight(void);
 /* Glide the camera's focus across the flat movement plane. forward/right are
    stick deflections (-1..1) relative to a heading turned yawFromView radians
    from the view's own forward (positive = left). */
+void   vrWorldGlideStop(void);   /* PC VR 0.15.1 */
 void   vrWorldGlide(real32 forward, real32 right, real32 yawFromView, real32 seconds);
 /* Fly the camera's focus to whatever the hand's beam is on: a ship focuses
    on it; anything else, or empty space, moves the focus point there. From

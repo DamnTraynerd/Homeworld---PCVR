@@ -3910,6 +3910,17 @@ bool32 vrWorldFreeLookat(void* stackEntry, real32 out[3])
 {
     CameraStackEntry* entry = (CameraStackEntry*)stackEntry;
 
+    /* PC VR 0.15.1: on the sensor map the view stays where the left stick
+       puts it. Without this the focus stack re-aimed the camera at the
+       focused ships every tick, so a glide was pulled straight back (and the
+       next zoom, which applies the glided point, jumped). */
+    if (vrw.sensorsOverlay)
+    {
+        out[0] = vrw.sensorLookat.x;
+        out[1] = vrw.sensorLookat.y;
+        out[2] = vrw.sensorLookat.z;
+        return TRUE;
+    }
     if (!vrw.freeLook)
     {
         return FALSE;
@@ -3932,6 +3943,64 @@ bool32 vrWorldFreeLookat(void* stackEntry, real32 out[3])
     out[1] = vrw.freeLookat.y;
     out[2] = vrw.freeLookat.z;
     return TRUE;
+}
+
+/* PC VR 0.15.1: keep a sensor-view glide over the part of the map the player
+   can see - within reach of an explored or probed region, or one showing
+   uncloaked enemies under a Sensors Array - so the map cannot be lost off
+   the edge. Measured flat, since the glide is flat. TRUE if it pulled the
+   point back. */
+static bool32 vrwSensorsKeepOnMap(vector* p)
+{
+    Node* node;
+    blob* best = NULL;
+    real32 bestGap = 0.0f, margin = vrw.sensorDistance * 0.35f;
+    sdword sensorLevel = universe.curPlayerPtr != NULL
+                       ? universe.curPlayerPtr->sensorLevel : 0;
+
+    for (node = universe.collBlobList.head; node != NULL; node = node->next)
+    {
+        blob* thisBlob = (blob*)listGetStructOfNode(node);
+        real32 dx, dy, gap;
+
+        if (!((thisBlob->flags & (BTF_Explored | BTF_ProbeDroid))
+              || (sensorLevel == 2
+                  && bitTest(thisBlob->flags, BTF_UncloakedEnemies))))
+        {
+            continue;
+        }
+        dx = p->x - thisBlob->centre.x;
+        dy = p->y - thisBlob->centre.y;
+        gap = fsqrt(dx * dx + dy * dy) - thisBlob->radius;
+        if (best == NULL || gap < bestGap)
+        {
+            best = thisBlob;
+            bestGap = gap;
+        }
+    }
+    if (best == NULL || bestGap <= margin)
+    {
+        return FALSE;
+    }
+    {
+        real32 dx = p->x - best->centre.x;
+        real32 dy = p->y - best->centre.y;
+        real32 d = fsqrt(dx * dx + dy * dy);
+        real32 keep = best->radius + margin;
+
+        if (d < 1e-3f)
+        {
+            return FALSE;
+        }
+        p->x = best->centre.x + dx * keep / d;
+        p->y = best->centre.y + dy * keep / d;
+    }
+    return TRUE;
+}
+
+void vrWorldGlideStop(void)
+{
+    vrw.glideVel[0] = vrw.glideVel[1] = 0.0f;
 }
 
 void vrWorldGlide(real32 forward, real32 right, real32 yawFromView, real32 seconds)
@@ -3997,6 +4066,10 @@ void vrWorldGlide(real32 forward, real32 right, real32 yawFromView, real32 secon
         Camera* actual = vrwActualCamera();
 
         vecAddTo(vrw.sensorLookat, step);
+        if (vrwSensorsKeepOnMap(&vrw.sensorLookat))
+        {
+            vrw.glideVel[0] = vrw.glideVel[1] = 0.0f;         //at the edge: stop
+        }
         actual->lookatpoint = cam->lookatpoint = vrw.sensorLookat;
         vrwCameraTouched(CAM_USER_MOVED);
         return;

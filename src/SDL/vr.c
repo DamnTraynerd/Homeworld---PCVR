@@ -5888,6 +5888,10 @@ static void vrUpdateInput(XrTime time)
            other manager's, leaving a strategic view that could be pointed at
            but never moved. Selection there already works, since dragging the
            ray band-boxes exactly as dragging a mouse does. */
+        if (managerActive || vr.wheelOpen)
+        {
+            vrWorldGlideStop();     //PC VR 0.15.1: no lurch when it closes
+        }
         if (vrWorldSensorsActive() && !vr.wheelOpen)
         {
             if (lx * lx + ly * ly > 0.04f)

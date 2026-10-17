@@ -2,9 +2,18 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.15"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.15.1"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.15.1 — gliding on the sensor map
+- **The left stick now actually moves the sensor map.** The view was being
+  pulled back to your fleet every moment, so gliding barely moved and
+  snapped back (and the next zoom could jump). It now stays where you put it.
+- **The glide stops at the edge** of the area your sensors cover, so you
+  can't lose the map off into empty space.
+- **No lurch** after closing the command wheel or a manager while the stick
+  was pushed.
 
 ## 0.15 — from the second skirmish playtest
 - **Right stick click follows your selection** and nothing else: the view
