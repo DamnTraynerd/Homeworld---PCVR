@@ -184,6 +184,7 @@ static struct {
     bool32  sensorsOverlay;         /* sensor representation in the hologram */
     real32  sensorDistance;         /* the sensor view owns the camera range */
     vector  sensorLookat;           /* ...and where it is aimed */
+    vector  lookatBefore;           /* PC VR 0.16: where the view was */
     real32  camDistanceBefore;      /* main camera, restored on the way out */
     real32  camNearBefore;
     real32  camFarBefore;
@@ -1808,8 +1809,8 @@ bool32 vrWorldHandHasTarget(sdword hand)
        to point at, and without it the beam would draw to infinity and the
        haptic tick would never fire over a sphere the size of a battle.
        Outside the map hoverBlob is always NULL, so nothing else changes. */
-    return vrw.ray[hand].valid
-        && (vrw.ray[hand].hover != NULL || vrw.ray[hand].hoverBlob != NULL);
+    /* PC VR 0.16: sensor spheres no longer count - only real objects */
+    return vrw.ray[hand].valid && vrw.ray[hand].hover != NULL;
 }
 
 bool32 vrWorldSensorsOverlayActive(void)
@@ -3440,6 +3441,53 @@ bool32 vrWorldFollowSelection(void)
     return TRUE;
 }
 
+/* PC VR 0.16: the left trigger - follow whatever that hand's laser is on,
+   whether or not it can be ordered: your ships, allies, enemies, asteroids,
+   dust clouds, derelicts. The right stick then orbits and zooms around it,
+   exactly as following the selection does; gliding lets go. */
+static void vrwFreeLookStart(void);
+
+bool32 vrWorldFollowPointed(sdword hand)
+{
+    vrwray const* ray;
+    SpaceObjRotImpTarg* obj;
+    MaxSelection one;
+
+    if (hand < 0 || hand >= VRW_HAND_COUNT || !vrw.worldValid || vrwCameraLocked())
+    {
+        return FALSE;
+    }
+    ray = &vrw.ray[hand];
+    if (!ray->valid)
+    {
+        return FALSE;
+    }
+    obj = ray->hover;
+    if (obj == NULL || (obj->flags & SOF_Dead))
+    {
+        obj = vrwNearestShipToRay(ray, FALSE);          //small ships: near enough
+    }
+    if (obj == NULL || (obj->flags & SOF_Dead)
+        || !(obj->objtype == OBJ_ShipType || obj->objtype == OBJ_AsteroidType
+             || obj->objtype == OBJ_NebulaType || obj->objtype == OBJ_GasType
+             || obj->objtype == OBJ_DustType || obj->objtype == OBJ_DerelictType))
+    {
+        SDL_Log("VR: left trigger follow - nothing under the laser");
+        return FALSE;
+    }
+    if (vrw.sensorsOverlay)
+    {
+        vrWorldToggleSensors();                     //down to the normal view first
+    }
+    vrw.freeLook = FALSE;
+    one.numShips = 1;
+    one.ShipPtr[0] = (Ship*)obj;
+    ccFocus(&universe.mainCameraCommand, (FocusCommand*)&one);
+    vrw.followShip = (void*)obj;
+    SDL_Log("VR: left trigger follow objtype %d", (int)obj->objtype);
+    return TRUE;
+}
+
 bool32 vrWorldSensorsActive(void)
 {
     /* Not during the zoom transition either way - smViewportProcess ignores
@@ -3547,6 +3595,7 @@ bool32 vrWorldToggleSensors(void)
         vrw.camFarBefore = actual->clipPlaneFar;
         vrw.sensorDistance = want;
         vrw.sensorLookat = actual->lookatpoint;
+        vrw.lookatBefore = actual->lookatpoint;
 
         actual->distance = remember->distance = want;
         actual->clipPlaneNear = remember->clipPlaneNear = SM_ClipNear;
@@ -3581,14 +3630,11 @@ bool32 vrWorldToggleSensors(void)
         }
         else
         {
-            blob* hovered = vrWorldSensorsHoverBlob();
-
-            if (hovered != NULL && hovered->blobShips != NULL
-                && hovered->blobShips->numShips > 0)
-            {
-                ccFocus(&universe.mainCameraCommand,
-                        (FocusCommand*)hovered->blobShips);
-            }
+            /* PC VR 0.16: nothing selected - back to where the view was
+               before the map opened (the spheres are no longer pointed at) */
+            vrwFreeLookStart();
+            vrw.freeLookat = vrw.freeTarget = vrw.lookatBefore;
+            vrwCameraTouched(CAM_USER_MOVED);
         }
         soundEvent(NULL, UI_SensorsExit);
         soundEvent(NULL, UI_SoundOfSpace);
@@ -4442,8 +4488,7 @@ void vrWorldDrawOverlays(void)
             /* PC VR 0.12.2: green where your own ships or probes are - the
                space your sensors cover - and the usual blue for clusters
                seen only through the sensor array */
-            c = (thisBlob == hovered) ? colWhite
-              : (thisBlob->flags & (BTF_Explored | BTF_ProbeDroid))
+            c = (thisBlob->flags & (BTF_Explored | BTF_ProbeDroid))
                 ? VRW_SENSOR_COVER_COLOR : VRW_SENSOR_BLOB_COLOR;
 
             /* Camera-facing disc, bright at the centre and transparent at the
@@ -4635,17 +4680,12 @@ void vrWorldDrawOverlays(void)
             /* screenRadius is the map's own LOD input and is stale or zero
                while the map is closed, so the shell is drawn at a fixed
                tessellation here rather than reusing it. */
-            if (thisBlob == hovered)
-            {
-                smBlobSphereDraw(thisBlob, colWhite, 40, 12);
-            }
-            else
-            {
-                smBlobSphereDraw(thisBlob,
-                                 (thisBlob->flags & (BTF_Explored | BTF_ProbeDroid))
-                                 ? VRW_SENSOR_COVER_SHELL : VRW_SENSOR_BLOB_COLOR,
-                                 60, 10);
-            }
+            /* PC VR 0.16: never highlighted - the spheres only show
+               what can be seen; they are not things to point at */
+            smBlobSphereDraw(thisBlob,
+                             (thisBlob->flags & (BTF_Explored | BTF_ProbeDroid))
+                             ? VRW_SENSOR_COVER_SHELL : VRW_SENSOR_BLOB_COLOR,
+                             60, 10);
 
             /* The fleet. Pulled back this far the ships are sub-pixel as
                meshes, which is exactly why the map draws each one as a
@@ -4867,17 +4907,9 @@ void vrWorldDrawOverlays(void)
             real32 cap = 1.6f * vrw.scale;
 
             length = cap;
-            if (ray->hoverBlob != NULL)
+            if (ray->hover != NULL && ray->hoverT > 0.0f)
             {
-                vector to;
-                real32 along;
-
-                vecSub(to, ray->hoverBlob->centre, ray->origin);
-                along = vecDotProduct(to, ray->dir);
-                if (along > 0.0f && along < length)
-                {
-                    length = along;
-                }
+                length = ray->hoverT < cap ? ray->hoverT : cap;
             }
             else if (vrwRayPlane(ray, 0.0f, cap, &hit))
             {

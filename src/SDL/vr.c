@@ -433,6 +433,7 @@ typedef struct {
     bool32       handPoseValid[VR_HAND_COUNT];
     bool32       handTrigger[VR_HAND_COUNT];
     bool32       handGrip[VR_HAND_COUNT];
+    bool32       leftFollowPrev;    /* PC VR 0.16: left trigger edge */
     XrPosef      eyePose[VR_EYE_COUNT];
     XrPosef      frameAnchor;       /* anchor pose in use this frame */
     XrSpace      stageSpace;        /* floor reference, when the runtime has one */
@@ -2980,6 +2981,7 @@ static void vrCardDrawControls(vrcard const* card, sdword top)
         {"Trigger on a ship",    "select it"},
         {"Trigger twice",        "all of that type"},
         {"Hold trigger, drag",   "select box (green)"},
+        {"Hold grip + select",   "add to selection"},
         {"Trigger on enemy",     "attack it"},
         {attackKey,              "attack what you point at"},
         {attackHold,             "attack box (red)"},
@@ -2992,10 +2994,9 @@ static void vrCardDrawControls(vrcard const* card, sdword top)
         {vr.pauseOnDpad ? "Y" : "", vr.pauseOnDpad ? "sensor view" : NULL},
         {"",                     NULL},
         {"LEFT HAND  commands",  NULL},
-        {"Tap trigger",          "command wheel"},
+        {"Trigger",              "follow what it points at"},
         {"Stick",                "glide across the map"},
         {"Click stick", vr.pauseOnDpad ? "focus on selection" : "pause (hold: focus)"},
-        {"Hold grip",            "add to selection"},
         {vr.pauseOnDpad ? "D-pad up" : "", vr.pauseOnDpad ? "pause / resume" : NULL},
         {vr.pauseOnDpad ? "D-pad down" : "", vr.pauseOnDpad ? "undo" : NULL},
         {vr.pauseOnDpad ? "D-pad left" : "", vr.pauseOnDpad ? "next group (hold: warships)" : NULL},
@@ -4168,11 +4169,14 @@ static void vrOrdersTabLayout(vrcard const* card, bool32 draw)
 
         vrOrdersButton(orders[i].cmd, orders[i].label, x0, y0, x0 + w / cols - 4, y0 + 30, draw);
     }
-    y += 76;
+    y += 72;
+    /* PC VR 0.16: the wheel is gone; Undo had no other home on controllers
+       without a d-pad */
+    vrOrdersButton(VRW_CMD_UNDO, "Undo last order", 6, y, 6 + w - 4, y + 28, draw);
+    y += 36;
     if (draw)
     {
         fontPrint(8, y, colRGB(150, 165, 180), "Orders apply to the ships you have selected.");
-        fontPrint(8, y + 14, colRGB(150, 165, 180), "The command wheel (left trigger) is a shortcut.");
     }
 }
 
@@ -4464,6 +4468,7 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
     if (hand == VR_HAND_RIGHT)
     {
         vrKeysLabel(lx, 6, "Trg", "select (hold: box)");
+        vrKeysLabel(lx, 6 + lh + 4, "Grp", "hold: add to selection");
         if (frame)
         {
             vrKeysButton(cx, cy - 26, "Y", TRUE);
@@ -4490,8 +4495,8 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
     }
     else
     {
-        vrKeysLabel(lx, 6, "Trg", "command wheel");
-        vrKeysLabel(lx, 6 + lh + 4, "Grp", "add to selection");
+        vrKeysLabel(lx, 6, "Trg", "follow what it points at");
+        vrKeysLabel(lx, 6 + lh + 4, "", "(right stick orbits)");
         if (frame)
         {
             vrKeysButton(cx, cy - 24, "^", FALSE);
@@ -4507,7 +4512,6 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
         {
             vrKeysButton(cx - 14, cy + 12, "X", TRUE);
             vrKeysButton(cx + 14, cy - 12, "Y", TRUE);
-            vrKeysLabel(lx, cy - 24, "X", "add to selection");
             vrKeysLabel(lx, cy - 24 + lh + 4, "Y", "game menu");
         }
         vrKeysButton(cx, 168, "S", TRUE);
@@ -5738,14 +5742,22 @@ static void vrUpdateInput(XrTime time)
        regions from the region tree (tbDisable) and modal front-end screens
        set RPE_ModalBreak, which stops events propagating to it. Without this
        there is no way to go from one manager to another. */
-    if (vr.worldInteractive && !keysOpen)
-    {
-        vrUpdateWheelInput(time, select[VR_HAND_LEFT]);
-    }
-    else if (vr.wheelOpen)
+    /* PC VR 0.16: the command wheel is gone (everything on it is on the
+       tablet or a button). The left trigger follows whatever the LEFT laser
+       is on - including enemies, asteroids and derelicts that cannot be
+       selected - and the right stick orbits and zooms around it. */
+    if (vr.wheelOpen)
     {
         vrWheelClose(FALSE);
     }
+    if (vr.worldInteractive && !keysOpen && !managerActive
+        && select[VR_HAND_LEFT] && !vr.leftFollowPrev)
+    {
+        bool32 done = vrWorldFollowPointed(VR_HAND_LEFT);
+
+        vrHapticPulse(VR_HAND_LEFT, done ? 0.34f : 0.10f, done ? 26000000 : 14000000);
+    }
+    vr.leftFollowPrev = select[VR_HAND_LEFT];
 
     /* feed both aim rays into the world-interaction layer (in-game only;
        vrWorldFrameBegin gates on a live game world) */
@@ -6153,7 +6165,7 @@ static void vrUpdateInput(XrTime time)
         hand = handOrder[orderIndex];
         if (hand == VR_HAND_LEFT && vr.worldInteractive && !keysOpen)
         {
-            vr.prevSelect[hand] = select[hand];             //wheel owns it
+            vr.prevSelect[hand] = select[hand];             //left trigger: follow (handled above)
             continue;
         }
         if (hand == VR_HAND_RIGHT && (wheelOwnsRight || listOwnsRight)
@@ -6226,7 +6238,8 @@ static void vrUpdateInput(XrTime time)
                 {
                     bool32 changed = FALSE;
 
-                    vr.selectAdditive = context[VR_HAND_LEFT] || grip[VR_HAND_LEFT];
+                    /* PC VR 0.16: the right grip adds (the hand that selects) */
+                    vr.selectAdditive = grip[VR_HAND_RIGHT];
                     vr.selectGestureHand = hand;
                     /* Homeworld's left button both selects and issues the
                        default order, told apart by what is under it: one of
@@ -6298,6 +6311,11 @@ static void vrUpdateInput(XrTime time)
                  && vr.selectGestureHand == (sdword)hand)
         {
             bool32 changed = FALSE;
+
+            if (grip[VR_HAND_RIGHT])
+            {
+                vr.selectAdditive = TRUE;   //PC VR 0.16: grip any time before release
+            }
 
             if (vr.selectGestureMode == VR_SELECT_PANEL)
             {
@@ -6827,7 +6845,7 @@ static void vrUpdateInput(XrTime time)
             }
             else if (vrWorldHandHasSelectable((sdword)hand))
             {
-                intent = (context[VR_HAND_LEFT] || grip[VR_HAND_LEFT])
+                intent = grip[VR_HAND_RIGHT]
                        ? VRW_INTENT_ADD_SELECT : VRW_INTENT_SELECT;
             }
             else if (vrWorldHandHasTarget((sdword)hand))
@@ -6842,7 +6860,7 @@ static void vrUpdateInput(XrTime time)
        modifier into a modal manager panel. */
     {
         bool32 gripLeft = !managerActive && vr.worldInteractive
-                        && (context[VR_HAND_LEFT] || grip[VR_HAND_LEFT]);
+                        && grip[VR_HAND_RIGHT];     /* PC VR 0.16: right grip */
 
         if (gripLeft != vr.prevGripLeft)
         {
@@ -8037,17 +8055,40 @@ static void vrDrawRoomOverlays(uword eye)
                            + vr.boxAxes[1][k] * ty[i]) * VR_BOX_PLANE;
             }
         }
-        if (vr.boxAttack) glColor4f(1.0f, 0.25f, 0.20f, 0.12f);
-        else              glColor4f(0.30f, 1.0f, 0.45f, 0.10f);
+        /* PC VR 0.16: cyan with a "+" while the right grip makes it add */
+        bool32 adding = !vr.boxAttack && (vr.selectAdditive || vr.handGrip[VR_HAND_RIGHT]);
+
+        if (vr.boxAttack)  glColor4f(1.0f, 0.25f, 0.20f, 0.12f);
+        else if (adding)   glColor4f(0.25f, 0.85f, 1.0f, 0.12f);
+        else               glColor4f(0.30f, 1.0f, 0.45f, 0.10f);
         glBegin(GL_QUADS);
         for (i = 0; i < 4; i++) glVertex3f(c[i][0], c[i][1], c[i][2]);
         glEnd();
-        if (vr.boxAttack) glColor4f(1.0f, 0.30f, 0.25f, 0.90f);
-        else              glColor4f(0.35f, 1.0f, 0.50f, 0.90f);
+        if (vr.boxAttack)  glColor4f(1.0f, 0.30f, 0.25f, 0.90f);
+        else if (adding)   glColor4f(0.35f, 0.90f, 1.0f, 0.95f);
+        else               glColor4f(0.35f, 1.0f, 0.50f, 0.90f);
         glLineWidth(2.0f);
         glBegin(GL_LINE_LOOP);
         for (i = 0; i < 4; i++) glVertex3f(c[i][0], c[i][1], c[i][2]);
         glEnd();
+        if (adding)
+        {
+            real32 xr = tx[0] > tx[1] ? tx[0] : tx[1];
+            real32 yt = ty[0] > ty[2] ? ty[0] : ty[2];
+            real32 arm = 0.022f, cx = xr - 0.036f, cy = yt - 0.036f;
+            real32 px[4] = {cx - arm, cx + arm, cx, cx};
+            real32 py[4] = {cy, cy, cy - arm, cy + arm};
+
+            glLineWidth(3.0f);
+            glBegin(GL_LINES);
+            for (i = 0; i < 4; i++)
+            {
+                glVertex3f(vr.boxEye[0] + (vr.boxAxes[2][0] + vr.boxAxes[0][0] * px[i] + vr.boxAxes[1][0] * py[i]) * VR_BOX_PLANE,
+                           vr.boxEye[1] + (vr.boxAxes[2][1] + vr.boxAxes[0][1] * px[i] + vr.boxAxes[1][1] * py[i]) * VR_BOX_PLANE,
+                           vr.boxEye[2] + (vr.boxAxes[2][2] + vr.boxAxes[0][2] * px[i] + vr.boxAxes[1][2] * py[i]) * VR_BOX_PLANE);
+            }
+            glEnd();
+        }
     }
 
     glLineWidth(1.0f);

@@ -2,9 +2,25 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.15.2"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.16"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.16 — follow anything, right-grip adding, no wheel
+- **Left trigger follows what the left laser points at** - your ships,
+  allies, enemies, asteroids, dust clouds and derelicts, including things
+  you can't select or order. The right stick then orbits and zooms around
+  it; gliding lets go. From the sensor view it takes you down to it.
+- **The command wheel is gone.** Everything on it is on the tablet or a
+  button; Undo is now also a button on the Orders tab (for controllers
+  without a d-pad).
+- **Add to selection with the right grip** (was the left grip / left X):
+  hold it while clicking a ship or drawing a box - pressing it any time
+  before you let go counts. The box turns blue with a "+" while adding.
+- **Sensor spheres no longer react to the laser**: they don't light up
+  white, catch the laser or buzz; they only show what you can see. Ships
+  inside can still be pointed at and boxed. Leaving the sensor view with
+  nothing selected takes you back to where you were.
 
 ## 0.15.2 — tidy-up
 - **Steady zoom on the sensor map**: how far you can zoom out is now
