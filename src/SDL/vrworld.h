@@ -269,6 +269,7 @@ void   vrWorldGlide(real32 forward, real32 right, real32 yawFromView, real32 sec
 /* PC VR 0.15: right stick click - follow the selection (FALSE if none) */
 bool32 vrWorldFollowSelection(void);
 bool32 vrWorldFollowPointed(sdword hand);   /* PC VR 0.16: left trigger */
+bool32 vrWorldFocusBox(real32 const eye[3], real32 const axes[3][3], real32 const rect[4]);
 /* Called by the camera each tick: TRUE (and the point) while the focus is
    being steered by glide or jump rather than by the focus stack. */
 bool32 vrWorldFreeLookat(void* stackEntry, real32 out[3]);

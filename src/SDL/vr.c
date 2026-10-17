@@ -445,6 +445,12 @@ typedef struct {
     bool32       handTrigger[VR_HAND_COUNT];
     bool32       handGrip[VR_HAND_COUNT];
     bool32       cinemaPlaced;      /* PC VR 0.17: cutscene / movie screen */
+    bool32       boxFocus;          /* PC VR 0.18: left-trigger focus box */
+    bool32       leftFocusActive;   /* PC VR 0.18: left trigger held */
+    unsigned int cardTex, cardFbo;  /* PC VR 0.18: cards draw off-screen */
+    sdword       cardFboW, cardFboH;
+    sdword       winLogW, winLogH;  /* PC VR 0.18: window size/state log */
+    Uint32       winLogFlags;
     XrPosef      cinemaPose;
     XrPosef      cinemaSavedPose;
     real32       cinemaSavedWidth;
@@ -3074,6 +3080,7 @@ static void vrCardDrawControls(vrcard const* card, sdword top)
         {"",                     NULL},
         {"LEFT HAND  commands",  NULL},
         {"Trigger",              "follow what it points at"},
+        {"Hold trigger, drag",   "focus on a box (yellow)"},
         {"Stick",                "glide across the map"},
         {"Click stick", vr.pauseOnDpad ? "focus on selection" : "pause (hold: focus)"},
         {vr.pauseOnDpad ? "D-pad up" : "", vr.pauseOnDpad ? "pause / resume" : NULL},
@@ -4575,7 +4582,7 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
     else
     {
         vrKeysLabel(lx, 6, "Trg", "follow what it points at");
-        vrKeysLabel(lx, 6 + lh + 4, "", "(right stick orbits)");
+        vrKeysLabel(lx, 6 + lh + 4, "", "drag: focus box; R stick orbits");
         if (frame)
         {
             vrKeysButton(cx, cy - 24, "^", FALSE);
@@ -4604,6 +4611,37 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
    its swapchain. Runs after the game frame has already been copied to the UI
    quad and before the eye passes clear the framebuffer, so the scratch
    drawing is never seen and never survives. */
+/* PC VR 0.18: the off-screen buffer cards are drawn into */
+static void vrCardTarget(void)
+{
+    if (vr.cardTex != 0 && vr.cardFboW == vr.width && vr.cardFboH == vr.height)
+    {
+        return;
+    }
+    if (vr.cardTex == 0)
+    {
+        glGenTextures(1, (GLuint*)&vr.cardTex);
+    }
+    if (vr.cardFbo == 0)
+    {
+        vr.rawGenFramebuffers(1, &vr.cardFbo);
+    }
+    glPushAttrib(GL_TEXTURE_BIT);
+    glBindTexture(GL_TEXTURE_2D, vr.cardTex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, vr.width, vr.height, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glPopAttrib();
+    vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, vr.cardFbo);
+    vr.rawFramebufferTexture2D(VR_GL_DRAW_FRAMEBUFFER, VR_GL_COLOR_ATTACHMENT0,
+                               GL_TEXTURE_2D, vr.cardTex, 0);
+    vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, 0);
+    vr.cardFboW = vr.width;
+    vr.cardFboH = vr.height;
+    SDL_Log("VR: card buffer %dx%d (off-screen)", (int)vr.width, (int)vr.height);
+}
+
 static void vrCardRender(sdword index, uint32_t imageIndex)
 {
     vrcard const* card = &vr.card[index];
@@ -4615,11 +4653,23 @@ static void vrCardRender(sdword index, uint32_t imageIndex)
     sdword srcX1, srcY0;
 
     GLboolean const hadScissor = glIsEnabled(GL_SCISSOR_TEST);
+    GLint savedViewport[4];
 
     rect.x0 = 0;
     rect.y0 = 0;
     rect.x1 = card->winWidth;
     rect.y1 = card->winHeight;
+
+    /* PC VR 0.18: draw the card into an off-screen buffer the size of the
+       window rather than into the window itself. The window's own pixels are
+       at the mercy of the desktop - covered, moved or resized (seen when a
+       controller was switched on mid-game), the top of the tablet, which is
+       laid out at the top of the window, came out sliced off. */
+    glGetIntegerv(GL_VIEWPORT, savedViewport);
+    vrCardTarget();
+    vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, vr.cardFbo);
+    vr.rawBindFramebuffer(VR_GL_READ_FRAMEBUFFER, vr.cardFbo);
+    glViewport(0, 0, vr.width, vr.height);
 
     /* The game can leave a scissor rectangle on from its own interface (seen
        in 0.9: with ships selected, only the bottom of the ship list reached
@@ -4703,11 +4753,13 @@ static void vrCardRender(sdword index, uint32_t imageIndex)
     vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, vr.blitFbo);
     vr.rawFramebufferTexture2D(VR_GL_DRAW_FRAMEBUFFER, VR_GL_COLOR_ATTACHMENT0,
                                GL_TEXTURE_2D, card->images[imageIndex].image, 0);
-    vr.rawBindFramebuffer(VR_GL_READ_FRAMEBUFFER, 0);
+    vr.rawBindFramebuffer(VR_GL_READ_FRAMEBUFFER, vr.cardFbo);
     vr.rawBlitFramebuffer(0, srcY0, srcX1, vr.height,
                           0, 0, card->texWidth, card->texHeight,
                           VR_GL_COLOR_BUFFER_BIT, VR_GL_NEAREST);
     vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, 0);
+    vr.rawBindFramebuffer(VR_GL_READ_FRAMEBUFFER, 0);
+    glViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3]);
     if (hadScissor)
     {
         glEnable(GL_SCISSOR_TEST);
@@ -5023,7 +5075,7 @@ static bool32 vrHandAimLocal(uword hand, XrTime time, real32 pos[3], real32 dir[
    desktop band-box is a rectangle of the screen: a frame is fixed to the
    head when the button goes down, and each beam is turned into a direction
    from the eye by where it crosses a plane a metre ahead in that frame. */
-#define VR_BOX_HOLD_NS 250000000LL   /* PC VR 0.14: a quarter second */
+#define VR_BOX_DRAG_TAN 0.03f    /* PC VR 0.18: drag this far to open a box */   /* PC VR 0.14: a quarter second */
 #define VR_BOX_PLANE   1.0f
 
 static void vrBoxFrameCapture(void)
@@ -5076,6 +5128,7 @@ static void vrBoxBegin(uword hand, bool32 attack, XrTime time,
 {
     vr.boxLive = FALSE;
     vr.boxAttack = attack;
+    vr.boxFocus = FALSE;
     vr.boxHand = (sdword)hand;
     vr.boxPressTime = time;
     vr.boxCount = 0;
@@ -5108,24 +5161,33 @@ static void vrBoxTick(XrTime time, real32 const pos[3], real32 const dir[3], boo
     {
         return;
     }
+    if (!tracked || !vrBoxTangent(pos, dir, cur))
+    {
+        return;                                             //keep the last rect
+    }
     if (!vr.boxLive)
     {
-        if (time - vr.boxPressTime < vrTestScaled(VR_BOX_HOLD_NS))
+        /* PC VR 0.18: no waiting - the box opens as soon as the laser moves
+           a little (about 1.7 degrees) with the button held; a press and
+           release without moving stays a click */
+        real32 dx = cur[0] - vr.boxStart[0], dy = cur[1] - vr.boxStart[1];
+
+        if (dx * dx + dy * dy < VR_BOX_DRAG_TAN * VR_BOX_DRAG_TAN)
         {
             return;
         }
         vr.boxLive = TRUE;
         vrHapticPulse((uword)vr.boxHand, 0.25f, 20000000);
-        SDL_Log("VR: %s box open", vr.boxAttack ? "attack" : "select");
-    }
-    if (!tracked || !vrBoxTangent(pos, dir, cur))
-    {
-        return;                                             //keep the last rect
+        SDL_Log("VR: %s box open", vr.boxFocus ? "focus" : vr.boxAttack ? "attack" : "select");
     }
     vr.boxRect[0] = cur[0] < vr.boxStart[0] ? cur[0] : vr.boxStart[0];
     vr.boxRect[1] = cur[1] < vr.boxStart[1] ? cur[1] : vr.boxStart[1];
     vr.boxRect[2] = cur[0] > vr.boxStart[0] ? cur[0] : vr.boxStart[0];
     vr.boxRect[3] = cur[1] > vr.boxStart[1] ? cur[1] : vr.boxStart[1];
+    if (vr.boxFocus)
+    {
+        return;                         //a focus box has no preview to update
+    }
     {
         sdword count = vrWorldBoxUpdate(vr.boxAttack, vr.boxEye,
                                         (real32 const (*)[3])vr.boxAxes, vr.boxRect);
@@ -5830,14 +5892,6 @@ static void vrUpdateInput(XrTime time)
     {
         vrWheelClose(FALSE);
     }
-    if (vr.worldInteractive && !keysOpen && !managerActive
-        && select[VR_HAND_LEFT] && !vr.leftFollowPrev)
-    {
-        bool32 done = vrWorldFollowPointed(VR_HAND_LEFT);
-
-        vrHapticPulse(VR_HAND_LEFT, done ? 0.34f : 0.10f, done ? 26000000 : 14000000);
-    }
-    vr.leftFollowPrev = select[VR_HAND_LEFT];
 
     /* feed both aim rays into the world-interaction layer (in-game only;
        vrWorldFrameBegin gates on a live game world) */
@@ -6869,6 +6923,51 @@ static void vrUpdateInput(XrTime time)
                 SDL_Log("VR: attack %s issued=%d targets=%d",
                         boxed ? "box" : "tap", (int)issued, (int)count);
             }
+        }
+        /* PC VR 0.18 left trigger: tap follows what the left laser is on;
+           press and drag draws a yellow box, and letting go focuses the view
+           on everything inside it - any side, rocks included */
+        {
+            bool32 leftDown = select[VR_HAND_LEFT];
+
+            if (leftDown && !vr.leftFollowPrev && !managerActive && !keysOpen
+                && vr.boxHand < 0)
+            {
+                vrBoxBegin(VR_HAND_LEFT, FALSE, time, pos[VR_HAND_LEFT],
+                           dir[VR_HAND_LEFT], tracked[VR_HAND_LEFT]);
+                vr.boxFocus = TRUE;
+                vr.leftFocusActive = TRUE;
+            }
+            else if (vr.leftFocusActive && vr.boxHand != VR_HAND_LEFT)
+            {
+                vr.leftFocusActive = FALSE;                 //cancelled elsewhere
+            }
+            else if (vr.leftFocusActive && leftDown)
+            {
+                vrBoxTick(time, pos[VR_HAND_LEFT], dir[VR_HAND_LEFT],
+                          tracked[VR_HAND_LEFT]);
+            }
+            else if (vr.leftFocusActive && !leftDown)
+            {
+                bool32 done;
+
+                if (vr.boxLive)
+                {
+                    done = vrWorldFocusBox(vr.boxEye, (real32 const (*)[3])vr.boxAxes,
+                                           vr.boxRect);
+                    vr.boxLive = FALSE;
+                }
+                else
+                {
+                    done = vrWorldFollowPointed(VR_HAND_LEFT);
+                }
+                vrBoxEnd();
+                vr.boxFocus = FALSE;
+                vr.leftFocusActive = FALSE;
+                vrHapticPulse(VR_HAND_LEFT, done ? 0.34f : 0.10f,
+                              done ? 26000000 : 14000000);
+            }
+            vr.leftFollowPrev = leftDown;
         }
         if (vr.selectGestureMode == VR_SELECT_SWEEP && vr.selectGestureHand >= 0
             && vr.boxHand == vr.selectGestureHand)
@@ -8136,15 +8235,18 @@ static void vrDrawRoomOverlays(uword eye)
             }
         }
         /* PC VR 0.16: cyan with a "+" while the right grip makes it add */
-        bool32 adding = !vr.boxAttack && (vr.selectAdditive || vr.handGrip[VR_HAND_RIGHT]);
+        bool32 adding = !vr.boxAttack && !vr.boxFocus
+                     && (vr.selectAdditive || vr.handGrip[VR_HAND_RIGHT]);
 
-        if (vr.boxAttack)  glColor4f(1.0f, 0.25f, 0.20f, 0.12f);
+        if (vr.boxFocus)       glColor4f(1.0f, 0.85f, 0.25f, 0.10f);
+        else if (vr.boxAttack) glColor4f(1.0f, 0.25f, 0.20f, 0.12f);
         else if (adding)   glColor4f(0.25f, 0.85f, 1.0f, 0.12f);
         else               glColor4f(0.30f, 1.0f, 0.45f, 0.10f);
         glBegin(GL_QUADS);
         for (i = 0; i < 4; i++) glVertex3f(c[i][0], c[i][1], c[i][2]);
         glEnd();
-        if (vr.boxAttack)  glColor4f(1.0f, 0.30f, 0.25f, 0.90f);
+        if (vr.boxFocus)       glColor4f(1.0f, 0.88f, 0.35f, 0.95f);
+        else if (vr.boxAttack) glColor4f(1.0f, 0.30f, 0.25f, 0.90f);
         else if (adding)   glColor4f(0.35f, 0.90f, 1.0f, 0.95f);
         else               glColor4f(0.35f, 1.0f, 0.50f, 0.90f);
         glLineWidth(2.0f);
@@ -8730,6 +8832,28 @@ static void vrFrameInner(void)
     if (!vr.sessionRunning)
     {
         return;
+    }
+    /* PC VR 0.18: note any change to the desktop window - the frames are
+       copied out of it, so a resize, minimise or cover is worth a log line */
+    {
+        int w = 0, h = 0;
+        Uint32 flags = SDL_GetWindowFlags(sdlwindow)
+                     & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN | SDL_WINDOW_MAXIMIZED
+                        | SDL_WINDOW_INPUT_FOCUS | SDL_WINDOW_FULLSCREEN);
+
+        SDL_GL_GetDrawableSize(sdlwindow, &w, &h);
+        if (w != vr.winLogW || h != vr.winLogH || flags != vr.winLogFlags)
+        {
+            SDL_Log("VR: window %dx%d (frames copied as %dx%d) minimized=%d hidden=%d "
+                    "maximized=%d focus=%d fullscreen=%d",
+                    w, h, (int)vr.width, (int)vr.height,
+                    (flags & SDL_WINDOW_MINIMIZED) != 0, (flags & SDL_WINDOW_HIDDEN) != 0,
+                    (flags & SDL_WINDOW_MAXIMIZED) != 0, (flags & SDL_WINDOW_INPUT_FOCUS) != 0,
+                    (flags & SDL_WINDOW_FULLSCREEN) != 0);
+            vr.winLogW = w;
+            vr.winLogH = h;
+            vr.winLogFlags = flags;
+        }
     }
 
     memset(&waitInfo, 0, sizeof(waitInfo));

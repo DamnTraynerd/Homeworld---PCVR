@@ -3488,6 +3488,60 @@ bool32 vrWorldFollowPointed(sdword hand)
     return TRUE;
 }
 
+/* PC VR 0.18: the left trigger's box - focus the view on everything inside
+   it that can be seen (any side, resources and derelicts too) and follow
+   the group; the right stick orbits its centre */
+bool32 vrWorldFocusBox(real32 const eye[3], real32 const axes[3][3], real32 const rect[4])
+{
+    Node* node;
+    MaxSelection group;
+
+    if (!vrw.worldValid || vrw.scale <= 0.0f || vrwCameraLocked())
+    {
+        return FALSE;
+    }
+    group.numShips = 0;
+    for (node = universe.RenderList.head;
+         node != NULL && group.numShips < COMMAND_MAX_SHIPS; node = node->next)
+    {
+        SpaceObjRotImpTarg* obj = (SpaceObjRotImpTarg*)listGetStructOfNode(node);
+
+        if ((obj->flags & (SOF_Dead | SOF_Hide))
+            || !(obj->objtype == OBJ_ShipType || obj->objtype == OBJ_AsteroidType
+                 || obj->objtype == OBJ_NebulaType || obj->objtype == OBJ_GasType
+                 || obj->objtype == OBJ_DustType || obj->objtype == OBJ_DerelictType))
+        {
+            continue;
+        }
+        if (obj->objtype == OBJ_ShipType
+            && (((Ship*)obj)->shiptype == Drone
+                || ((obj->flags & SOF_Cloaked)
+                    && ((Ship*)obj)->playerowner != universe.curPlayerPtr
+                    && !proximityCanPlayerSeeShip(universe.curPlayerPtr, (Ship*)obj))))
+        {
+            continue;
+        }
+        if (vrwBoxContains(obj, eye, axes, rect))
+        {
+            group.ShipPtr[group.numShips++] = (Ship*)obj;
+        }
+    }
+    if (group.numShips == 0)
+    {
+        SDL_Log("VR: focus box - nothing inside");
+        return FALSE;
+    }
+    if (vrw.sensorsOverlay)
+    {
+        vrWorldToggleSensors();                     //down to the normal view first
+    }
+    vrw.freeLook = FALSE;
+    ccFocus(&universe.mainCameraCommand, (FocusCommand*)&group);
+    vrw.followShip = group.numShips == 1 ? (void*)group.ShipPtr[0] : NULL;
+    SDL_Log("VR: focus box - following %d object(s)", (int)group.numShips);
+    return TRUE;
+}
+
 bool32 vrWorldSensorsActive(void)
 {
     /* Not during the zoom transition either way - smViewportProcess ignores

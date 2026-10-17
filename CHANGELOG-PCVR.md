@@ -2,9 +2,23 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.17"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.18"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.18 — instant boxes, focus box, tablet fix
+- **No waiting for boxes**: the select box (trigger), attack box (X) and
+  the new focus box open the moment you hold the button and move the laser
+  (a little over a degree). Press and release without moving is still a
+  click.
+- **Left-trigger focus box**: hold the left trigger and drag a yellow box;
+  let go and the view follows everything inside it - your ships, enemies,
+  asteroids, any mix - and the right stick orbits the group. A tap still
+  follows the one thing the left laser is on.
+- **Tablet no longer cut off**: the tablet and button cards are now drawn
+  off-screen instead of in the desktop window, whose top could be lost
+  when something on the desktop changed (seen after switching a
+  controller on mid-game). Changes to the desktop window are now logged.
 
 ## 0.17 — cinema screen and mission movies
 - **Cutscenes play on a big screen**: the in-game cutscenes (like the
