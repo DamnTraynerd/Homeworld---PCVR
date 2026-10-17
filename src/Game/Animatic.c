@@ -7,6 +7,7 @@
 // =============================================================================
 
 #include "Animatic.h"
+#include <SDL.h>
 
 #include "avi.h"
 #include "File.h"
@@ -639,6 +640,15 @@ void animStartup(void)
     if (!fileExists("Movies/animatics.lst", 0))
 #endif
     {
+        /* PC VR 0.17: the Remastered Collection's copy of the game has the
+           movies (00_01.bik ... 16_17.bik) but may not have the list; use the
+           original naming, one movie leaving each mission */
+        for (level = 0; level < 17 && level < NUMBER_SINGLEPLAYER_MISSIONS; level++)
+        {
+            sprintf(temp, "%02d_%02d", (int)level, (int)level + 1);
+            memStrncpy(animlisting[level].filename, temp, 31);
+        }
+        dbgMessage("animStartup: no Movies/animatics.lst - using the standard movie names");
         return;
     }
 
@@ -780,6 +790,10 @@ bool32 animAviPlay(sdword a, sdword b)
 //    void animBinkEnd(void);
     extern sdword trLitPaletteBits;
 
+    SDL_Log("Movie: between missions %d and %d requested (tutorial=%d, listed=%s)",
+            (int)a, (int)b, (int)tutorial,
+            (a >= 0 && a < NUMBER_SINGLEPLAYER_MISSIONS && animlisting[a].filename[0])
+            ? animlisting[a].filename : "none");
     if (tutorial == 1)
     {
         return FALSE;
@@ -816,6 +830,7 @@ bool32 animAviPlay(sdword a, sdword b)
 
     soundEventStopMusic(0.0f);
     soundstopall(0.0f);
+    SDL_Log("Movie: playing %s", filename);
     if (!aviInit())
     {
         dbgMessage("animAviPlay: aviInit failed.");

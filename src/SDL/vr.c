@@ -157,6 +157,17 @@ unsigned vrDebugInterval(void)
 }
 #define VR_DEBUG_INTERVAL (vrDebugInterval())
 
+/* PC VR 0.17: the cinema screen for cutscenes and movies */
+#define VR_CINEMA_WIDTH    4.2f
+#define VR_CINEMA_DISTANCE 3.5f
+bool32 vrCinemaActive(void);
+static bool32 vrCinemaMovie(void)
+{
+    extern int aviIsPlaying;
+
+    return aviIsPlaying != 0;
+}
+
 #define VR_GESTURE_NONE          0
 #define VR_SELECT_PANEL          1
 #define VR_SELECT_CLICK          2
@@ -433,6 +444,10 @@ typedef struct {
     bool32       handPoseValid[VR_HAND_COUNT];
     bool32       handTrigger[VR_HAND_COUNT];
     bool32       handGrip[VR_HAND_COUNT];
+    bool32       cinemaPlaced;      /* PC VR 0.17: cutscene / movie screen */
+    XrPosef      cinemaPose;
+    XrPosef      cinemaSavedPose;
+    real32       cinemaSavedWidth;
     bool32       leftFollowPrev;    /* PC VR 0.16: left trigger edge */
     XrPosef      eyePose[VR_EYE_COUNT];
     XrPosef      frameAnchor;       /* anchor pose in use this frame */
@@ -2319,6 +2334,59 @@ static void vrUpdateScreenPose(XrTime displayTime)
     XrPosef desired;
     real32 mag, dot;
 
+    /* PC VR 0.17: cinema. The screen is set once, level, straight ahead of
+       where the player is looking when the scene starts, and stays put; the
+       previous screen comes back afterwards. */
+    if (vrCinemaActive())
+    {
+        if (!vr.cinemaPlaced)
+        {
+            XrVector3f ahead = {0.0f, 0.0f, -1.0f}, f;
+            real32 yaw, len;
+
+            memset(&location, 0, sizeof(location));
+            location.type = XR_TYPE_SPACE_LOCATION;
+            if (XR_FAILED(xrLocateSpace(vr.viewSpace, vr.space, displayTime, &location))
+                || !(location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)
+                || !(location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))
+            {
+                return;
+            }
+            vrQuatRotate(location.pose.orientation, ahead, &f);
+            len = sqrtf(f.x * f.x + f.z * f.z);
+            if (len < 1e-3f)
+            {
+                f.x = 0.0f; f.z = -1.0f; len = 1.0f;
+            }
+            f.x /= len; f.z /= len;
+            yaw = atan2f(-f.x, -f.z);
+            vr.cinemaSavedPose = vr.quadPose;
+            vr.cinemaSavedWidth = vr.quadWidth;
+            vr.cinemaPose.orientation.x = 0.0f;
+            vr.cinemaPose.orientation.y = sinf(yaw * 0.5f);
+            vr.cinemaPose.orientation.z = 0.0f;
+            vr.cinemaPose.orientation.w = cosf(yaw * 0.5f);
+            vr.cinemaPose.position.x = location.pose.position.x + f.x * VR_CINEMA_DISTANCE;
+            vr.cinemaPose.position.y = location.pose.position.y;
+            vr.cinemaPose.position.z = location.pose.position.z + f.z * VR_CINEMA_DISTANCE;
+            vr.cinemaPlaced = TRUE;
+            SDL_Log("VR: cinema screen on, %.1fm wide at %.1fm",
+                    VR_CINEMA_WIDTH, VR_CINEMA_DISTANCE);
+        }
+        vr.quadPose = vr.cinemaPose;
+        vr.quadWidth = VR_CINEMA_WIDTH;
+        vr.quadPlaced = TRUE;
+        return;
+    }
+    if (vr.cinemaPlaced)
+    {
+        vr.cinemaPlaced = FALSE;
+        vr.quadPose = vr.cinemaSavedPose;
+        vr.quadWidth = vr.cinemaSavedWidth;
+        vr.hudPlaced = FALSE;                   /* the HUD re-forms ahead */
+        SDL_Log("VR: cinema screen off");
+    }
+
     if (vr.worldInteractive && vrWorldManagerActive())
     {
         if (vr.managerState == VR_MGR_HIDDEN)
@@ -2519,10 +2587,21 @@ static bool32 vrPointerFromHand(uword hand, XrTime time, sdword* px, sdword* py,
    up and no full-screen manager owns the panel. mainrgn.c clears the mono
    view to transparent behind the 2D interface while this holds, and the
    panel is composited with its alpha. */
+/* PC VR 0.17: cinema - in-game cutscenes (NIS) and the between-mission
+   movies play on one large flat screen in a dark room, rather than in 3D
+   around the player with the camera swinging about. */
+bool32 vrCinemaActive(void)
+{
+    extern bool32 nisIsRunning;
+    extern int aviIsPlaying;
+
+    return vr.active && (aviIsPlaying || (gameIsRunning && nisIsRunning));
+}
+
 bool32 vrHudTransparent(void)
 {
     return vr.active && vr.worldInteractive && !vrWorldManagerActive()
-        && !vrWorldSensorsBriefing();
+        && !vrWorldSensorsBriefing() && !vrCinemaActive();
 }
 
 /* PC VR 0.11: with the HUD see-through, nothing of the mono world render
@@ -2665,7 +2744,7 @@ static void vrDrawPanelReticle(void)
     bool32 const wasPrimMode = primModeEnabled;
     sdword x, y;
 
-    if (!vr.pointerValid || vr.width <= 0 || vr.height <= 0)
+    if (!vr.pointerValid || vr.width <= 0 || vr.height <= 0 || vrCinemaActive())
     {
         return;
     }
@@ -4698,7 +4777,8 @@ static void vrUpdateCardPoses(XrTime displayTime)
 {
     vrcard* tablet = &vr.card[VR_CARD_TABLET];
     bool32 wanted = vr.worldInteractive && !vr.panelHidden
-                 && !vrWorldManagerActive() && !vrWorldSensorsBriefing();
+                 && !vrWorldManagerActive() && !vrWorldSensorsBriefing()
+                 && !vrCinemaActive();
     XrSpaceLocation aim;
 
     tablet->poseValid = FALSE;
@@ -8589,6 +8669,15 @@ static void vrCopyFrame(uint32_t imageIndex)
     }
     /* same reason as vrCardRender: a leftover scissor would crop the HUD */
     glDisable(GL_SCISSOR_TEST);
+    /* PC VR 0.17: drop errors the game's own rendering left behind (a full
+       mono render during cutscenes leaves some), so only the blit's count */
+    {
+        sdword drain;
+
+        for (drain = 0; drain < 16 && vr.rawGetError() != 0; drain++)
+        {
+        }
+    }
     vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, vr.blitFbo);
     vr.rawFramebufferTexture2D(VR_GL_DRAW_FRAMEBUFFER, VR_GL_COLOR_ATTACHMENT0,
                                GL_TEXTURE_2D, vr.images[imageIndex].image, 0);
@@ -8754,7 +8843,8 @@ static void vrFrameInner(void)
                 testEyeEvery = (vrTest.active && every != NULL) ? atoi(every) : 1;
                 testEyeEvery = testEyeEvery < 1 ? 1 : testEyeEvery;
             }
-            if ((testEyeEvery == 1 || vr.frameCount % (udword)testEyeEvery == 0)
+            if (!vrCinemaActive()
+                && (testEyeEvery == 1 || vr.frameCount % (udword)testEyeEvery == 0)
                 && vrRenderEyes(frameState.predictedDisplayTime))
             {
                 layers[layerCount++] = (XrCompositionLayerBaseHeader const*)&vr.projLayer;
@@ -8767,7 +8857,8 @@ static void vrFrameInner(void)
                 bool32 managerOpen = vr.worldInteractive && vrWorldManagerActive();
                 /* The keyboard is drawn into this quad, so a panel toggled off
                    in game would hide the very thing the player is typing on. */
-                bool32 showQuad = managerOpen
+                bool32 showQuad = vrCinemaActive() ? vr.cinemaPlaced
+                                : managerOpen
                                 ? vr.managerPoseValid
                                 : !(vr.worldInteractive && vr.panelHidden
                                     && !vrKeysActive());

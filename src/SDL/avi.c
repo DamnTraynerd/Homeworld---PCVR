@@ -367,8 +367,19 @@ dbgMessagef("aviPlayLoop: frameFinished=%d  packet.data=%x   packet.size=%d ", f
 
             rndFlush();
 
-            SDL_PollEvent(&e);
-            if(e.type == SDL_KEYDOWN){
+            /* PC VR 0.17: drain every event - in VR the controllers queue
+               pointer motion each frame, and reading one event a frame left
+               the skip key waiting behind them */
+            event_res = 0;
+            while (SDL_PollEvent(&e))
+            {
+                if (e.type == SDL_KEYDOWN)
+                {
+                    event_res = 1;
+                }
+            }
+            if (event_res)
+            {
                 dbgMessage("Keyboard Event");
                 break;
             }

@@ -2,9 +2,20 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.16"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.17"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.17 — cinema screen and mission movies
+- **Cutscenes play on a big screen**: the in-game cutscenes (like the
+  opening of mission 1) now show on a large flat screen in a dark room,
+  about 4 m wide and 3.5 m away, instead of in 3D around you with the camera
+  swinging about. The battle comes back when they end.
+- **Movies between missions**: the animated movies before mission 1 and
+  between missions now play (they never did in the VR build), on the same
+  screen. Copy the game's Movies folder next to homeworld.exe (see the
+  README). The build now includes four small FFmpeg DLLs to play them.
+- Skip either with the game-menu button (d-pad right / Y).
 
 ## 0.16 — follow anything, right-grip adding, no wheel
 - **Left trigger follows what the left laser points at** - your ships,
