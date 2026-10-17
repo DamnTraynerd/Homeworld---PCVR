@@ -2,9 +2,14 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.20"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.21"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.21 — B skips cutscenes
+- **B skips** a cutscene or a between-mission movie (d-pad right still
+  works too). A small "B  skip" hint shows in the corner of the cinema
+  screen for the first few seconds.
 
 ## 0.20 — guard on the shoulder button
 - **Guard moves to the right shoulder button** (Steam Frame). Hold it and a

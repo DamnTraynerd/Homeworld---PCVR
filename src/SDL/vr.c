@@ -449,6 +449,7 @@ typedef struct {
     bool32       handTrigger[VR_HAND_COUNT];
     bool32       handGrip[VR_HAND_COUNT];
     bool32       cinemaPlaced;      /* PC VR 0.17: cutscene / movie screen */
+    Uint32       cinemaHintUntilMs; /* PC VR 0.21: "B  skip" hint */
     bool32       boxFocus;          /* PC VR 0.18: left-trigger focus box */
     bool32       leftFocusActive;   /* PC VR 0.18: left trigger held */
     unsigned int cardTex, cardFbo;  /* PC VR 0.18: cards draw off-screen */
@@ -2423,6 +2424,7 @@ static void vrUpdateScreenPose(XrTime displayTime)
             vr.cinemaPose.position.y = location.pose.position.y;
             vr.cinemaPose.position.z = location.pose.position.z + f.z * VR_CINEMA_DISTANCE;
             vr.cinemaPlaced = TRUE;
+            vr.cinemaHintUntilMs = SDL_GetTicks() + 8000u;
             SDL_Log("VR: cinema screen on, %.1fm wide at %.1fm",
                     VR_CINEMA_WIDTH, VR_CINEMA_DISTANCE);
         }
@@ -2878,6 +2880,33 @@ static void vrDrawNoticeBanner(void)
     sdword cx = MAIN_WindowWidth / 2;
     sdword lineHeight;
 
+    /* PC VR 0.21: a quiet "B  skip" in the corner of the cinema screen for
+       the first few seconds */
+    if (vrCinemaActive() && SDL_GetTicks() < vr.cinemaHintUntilMs)
+    {
+        bool32 const wasPrim = primModeEnabled;
+        fonthandle prevFont;
+        char const* hint = "B  skip";
+        sdword w, lh;
+        rectangle r;
+
+        primModeSet2();
+        prevFont = fontMakeCurrent(vrCardFont());
+        w = fontWidth((char*)hint);
+        lh = fontHeight("Ay");
+        r.x1 = MAIN_WindowWidth - 24;
+        r.x0 = r.x1 - w - 20;
+        r.y1 = MAIN_WindowHeight - 24;
+        r.y0 = r.y1 - lh - 12;
+        primRectSolid2(&r, colRGB(14, 22, 32));
+        primRectOutline2(&r, 1, colRGB(90, 120, 150));
+        fontPrint(r.x0 + 10, r.y0 + 6, colRGB(210, 225, 235), (char*)hint);
+        fontMakeCurrent(prevFont);
+        if (!wasPrim)
+        {
+            primModeClear2();
+        }
+    }
     /* PC VR 0.19: info banner - a special ability's result, or "Guard"
        while right grip + A is aimed at one of your ships */
     if (vr.worldInteractive && !vrWorldManagerActive() && SDL_GetTicks() >= vr.noticeUntilMs)
@@ -3159,7 +3188,7 @@ static void vrCardDrawControls(vrcard const* card, sdword top)
         {attackHold,             "attack box (red)"},
         {"A, aim, A",           "move there (or hold A)"},
         {"  stick up/down",      "higher / lower"},
-        {"B",                    "cancel / back"},
+        {"B",                    "cancel / back / skip cutscene"},
         {"Stick left/right",     "turn"},
         {"Stick up/down",        "zoom (out: sensors)"},
         {"Click stick",          "follow the selection (orbit)"},
@@ -4651,7 +4680,7 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
             vrKeysButton(cx, cy + 26, "A", TRUE);
             vrKeysLabel(lx, cy - 40, "Y", "sensor view");
             vrKeysLabel(lx, cy - 40 + lh + 4, "X", "attack (hold: box)");
-            vrKeysLabel(lx, cy - 40 + 2 * (lh + 4), "B", "back / cancel");
+            vrKeysLabel(lx, cy - 40 + 2 * (lh + 4), "B", "back / cancel / skip");
             vrKeysLabel(lx, cy - 40 + 3 * (lh + 4), "A", "move: tap, aim, tap");
         }
         else
@@ -4659,7 +4688,7 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
             vrKeysButton(cx - 14, cy + 12, "A", TRUE);
             vrKeysButton(cx + 14, cy - 12, "B", TRUE);
             vrKeysLabel(lx, cy - 30, "A", "move: tap, aim, tap");
-            vrKeysLabel(lx, cy - 30 + lh + 4, "B", "back / cancel");
+            vrKeysLabel(lx, cy - 30 + lh + 4, "B", "back / cancel / skip");
             vrKeysLabel(lx, cy - 30 + 2 * (lh + 4), "", "  nothing to cancel:");
             vrKeysLabel(lx, cy - 30 + 3 * (lh + 4), "", "  attack (hold: box)");
         }
@@ -6855,7 +6884,15 @@ static void vrUpdateInput(XrTime time)
                     (unsigned)hand, (int)grip[VR_HAND_LEFT],
                     (int)grip[VR_HAND_RIGHT], (int)vrWorldMoveActive(),
                     vrWorldManagerName(), (int)vr.managerState);
-            if (vr.wheelOpen)
+            /* PC VR 0.21: B (or Y) skips a cutscene or movie, as Escape does */
+            if (vrCinemaActive())
+            {
+                vr.backKey[hand] = SDLK_ESCAPE;
+                SDL_Log("VR: hand %u skips the cutscene", (unsigned)hand);
+                vrPushKey(SDLK_ESCAPE, SDL_SCANCODE_ESCAPE, TRUE);
+                vrHapticPulse(hand, 0.20f, 16000000);
+            }
+            else if (vr.wheelOpen)
             {
                 if (vr.wheelPage != VR_WHEEL_PAGE_ROOT)
                 {
