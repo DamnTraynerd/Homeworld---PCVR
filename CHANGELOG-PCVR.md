@@ -2,9 +2,30 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.13.1"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.14"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.14 — from the first skirmish playtest
+- **Orders tab on the tablet**: Build, Research, Launch and Hyperspace;
+  the three tactics (the current one is lit); and the ship orders - Halt,
+  Harvest, Dock, Special, Retire, Kamikaze and Scuttle (the last two ask
+  for a second tap). Greyed when they don't apply. The command wheel stays
+  as a shortcut. The Controls tab is now called Help.
+- **Formations on the Ships tab**: Delta, Broad, X, Claw, Wall, Sphere,
+  Custom, under the ship list; the current formation is lit.
+- **Fleet tab**: a "Focus on the Mothership" button.
+- **Ships answer when selected**, as they do to a mouse click.
+- **Follow a ship**: right stick click on a ship locks the view onto it
+  and follows it; the right stick then orbits it and zooms in on it. The
+  laser only has to be near the ship. Gliding with the left stick lets go.
+- **Much less buzzing**: no buzz as the laser crosses ships; new Settings
+  option Haptics: Full / Reduced (default - no faint ticks, softer pulses)
+  / Off.
+- **Boxes open faster**: hold the trigger or X for a quarter second (was
+  half a second).
+- **Tablet stays solid** whenever it's anywhere near where you're looking;
+  it only fades when it's far out at the edge of your view.
 
 ## 0.13.1 — tap A to move
 - **A is now a toggle.** Tap A to start a move; the ghost follows your

@@ -204,6 +204,7 @@ static struct {
     bool32  boxActive;
     bool32  boxAttack;
     SpaceObjRotImpTarg* attackPreview;  /* what a tap of the attack button hits */
+    void*   followShip;                 /* the ship a jump locked the view onto */
     bool32  ordersRefused;              /* an order hit vrwOrdersBlocked */
 
     /* attack target sweep, during an order preview */
@@ -331,6 +332,7 @@ static void vrwPathFollow(void);
 static real32 vrwDistance(vector const* a, vector const* b);
 static bool32 vrwOrdersBlocked(void);
 static bool32 vrwOrdersLocked(void);
+static void vrwSelectionVoice(void);
 static bool32 vrwPlayerShipSelectable(SpaceObjRotImpTarg const* obj);
 
 /* Place the move cursor on a hand's ray at the current depth. Shared so the
@@ -851,6 +853,7 @@ static bool32 vrwSelectAllVisible(void)
     {
         ioUpdateShipTotals();
         tutGameMessage("Game_SelectingRect");
+        vrwSelectionVoice();
     }
     return changed;
 }
@@ -890,6 +893,7 @@ bool32 vrWorldSelectCombat(void)
     }
     ioUpdateShipTotals();
     tutGameMessage("Game_SelectingRect");
+        vrwSelectionVoice();
     SDL_Log("VR: selected %d combat ship(s)", (int)selSelected.numShips);
     return TRUE;
 }
@@ -1881,6 +1885,15 @@ void vrWorldSetIntent(sdword hand, vrworldintent intent)
 /*-----------------------------------------------------------------------------
     Selection
 ----------------------------------------------------------------------------*/
+/* PC VR 0.14: the selection answers, as it does to a mouse click */
+static void vrwSelectionVoice(void)
+{
+    if (selSelected.numShips > 0 && selSelected.ShipPtr[0] != NULL)
+    {
+        speechEvent(selSelected.ShipPtr[0], COMM_Selection, 0);
+    }
+}
+
 /* the plain question, for greying things out and colouring the beam */
 static bool32 vrwOrdersLocked(void)
 {
@@ -1959,6 +1972,11 @@ bool32 vrWorldSelectClick(sdword hand, bool32 additive)
         selSelectionSetSingleShip((Ship*)obj);
     }
     ioUpdateShipTotals();
+    /* PC VR 0.14: the ship answers, as it does to a mouse click */
+    if (selShipInSelection(selSelected.ShipPtr, selSelected.numShips, (Ship*)obj))
+    {
+        speechEvent((Ship*)obj, COMM_Selection, 0);
+    }
     return changed;
 }
 
@@ -2001,6 +2019,7 @@ bool32 vrWorldSelectType(sdword hand, bool32 additive)
     {
         ioUpdateShipTotals();
         tutGameMessage("Game_SelectingRect");
+        vrwSelectionVoice();
     }
     return changed;
 }
@@ -2063,6 +2082,7 @@ bool32 vrWorldSweepCommit(sdword hand, bool32 additive)
     {
         ioUpdateShipTotals();
         tutGameMessage("Game_SelectingRect");
+        vrwSelectionVoice();
     }
     SDL_Log("VR: sweep brush caught %d ship(s), selection now %d (additive=%d)",
             (int)vrw.sweepPreview.numShips, (int)selSelected.numShips,
@@ -2454,29 +2474,25 @@ bool32 vrWorldContextOrder(sdword hand)
    so if the beam is not on something attackable, take the enemy ship
    nearest the beam within a wider cone than selection uses. */
 #define VRW_ATTACK_ASSIST_TAN 0.10f      /* about 6 degrees */
-static SpaceObjRotImpTarg* vrwAttackTarget(sdword hand)
+/* the ship nearest the beam within the assist cone; enemiesOnly limits it
+   to things the attack button may shoot */
+static SpaceObjRotImpTarg* vrwNearestShipToRay(vrwray const* ray, bool32 enemiesOnly)
 {
-    vrwray const* ray = &vrw.ray[hand];
     SpaceObjRotImpTarg* best = NULL;
     real32 bestTan = VRW_ATTACK_ASSIST_TAN;
     Node* node;
 
-    if (!ray->valid)
-    {
-        return NULL;
-    }
-    if (vrwAttackable(ray->hover))
-    {
-        return ray->hover;
-    }
     for (node = universe.RenderList.head; node != NULL; node = node->next)
     {
         SpaceObjRotImpTarg* obj = (SpaceObjRotImpTarg*)listGetStructOfNode(node);
         vector to;
         real32 along, off, tanOff;
 
-        if (obj->objtype != OBJ_ShipType || !vrwAttackable(obj)
+        if (obj->objtype != OBJ_ShipType || (obj->flags & SOF_Dead)
+            || (enemiesOnly && !vrwAttackable(obj))
+            || ((Ship*)obj)->shiptype == Drone
             || ((obj->flags & SOF_Cloaked)
+                && ((Ship*)obj)->playerowner != universe.curPlayerPtr
                 && !proximityCanPlayerSeeShip(universe.curPlayerPtr, (Ship*)obj)))
         {
             continue;
@@ -2498,6 +2514,21 @@ static SpaceObjRotImpTarg* vrwAttackTarget(sdword hand)
         }
     }
     return best;
+}
+
+static SpaceObjRotImpTarg* vrwAttackTarget(sdword hand)
+{
+    vrwray const* ray = &vrw.ray[hand];
+
+    if (!ray->valid)
+    {
+        return NULL;
+    }
+    if (vrwAttackable(ray->hover))
+    {
+        return ray->hover;
+    }
+    return vrwNearestShipToRay(ray, TRUE);
 }
 
 bool32 vrWorldHandAttackable(sdword hand)
@@ -3801,6 +3832,7 @@ static void vrwFreeLookStart(void)
                 vrw.freeLookat.y, vrw.freeLookat.z);
     }
     vrw.freeLook = TRUE;
+    vrw.followShip = NULL;                          //gliding lets go of a followed ship
     vrw.freeEntry = entry;
     vrw.freeShipCount = entry->focus.numShips;
     vrw.freeFirstShip = entry->focus.numShips > 0 ? (void*)entry->focus.ShipPtr[0] : NULL;
@@ -3926,6 +3958,18 @@ bool32 vrWorldJump(sdword hand)
         return FALSE;
     }
     hover = ray->hover;
+    /* PC VR 0.14: small ships are hard to land the beam on exactly; take
+       the nearest ship close to the beam, as the attack button does */
+    if (!vrw.sensorsOverlay
+        && (hover == NULL || hover->objtype != OBJ_ShipType))
+    {
+        SpaceObjRotImpTarg* nearShip = vrwNearestShipToRay(ray, FALSE);
+
+        if (nearShip != NULL)
+        {
+            hover = nearShip;
+        }
+    }
 
     if (hover != NULL && hover->objtype == OBJ_ShipType && !(hover->flags & SOF_Dead))
     {
@@ -3965,7 +4009,12 @@ bool32 vrWorldJump(sdword hand)
     {
         ccFocus(&universe.mainCameraCommand, ships);
         tutGameMessage("KB_Focus");
-        SDL_Log("VR: jump to %d ship(s)", (int)ships->numShips);
+        /* the view now follows this ship (Homeworld's focus); turning the
+           right stick orbits it, zooming closes in on it, and gliding with
+           the left stick lets go */
+        vrw.followShip = ships->numShips == 1 ? (void*)ships->ShipPtr[0] : NULL;
+        SDL_Log("VR: jump to %d ship(s)%s", (int)ships->numShips,
+                vrw.followShip != NULL ? " - following it" : "");
     }
     else
     {
@@ -4034,6 +4083,15 @@ static void vrwProximityRingsDraw(void)
         }
         glLineWidth(1.0f);
     }
+}
+
+/* still following: the camera's focus is exactly this one ship */
+static bool32 vrwFollowing(SpaceObjRotImpTarg const* obj)
+{
+    FocusCommand* focus = currentFocus(&universe.mainCameraCommand);
+
+    return !vrw.freeLook && focus != NULL && focus->numShips == 1
+        && (void*)focus->ShipPtr[0] == (void*)obj;
 }
 
 void vrWorldDrawOverlays(void)
@@ -4191,7 +4249,8 @@ void vrWorldDrawOverlays(void)
             }
             hovered = (vrw.ray[0].valid && vrw.ray[0].hover == obj)
                    || (vrw.ray[1].valid && vrw.ray[1].hover == obj)
-                   || vrwInBox(obj) || obj == vrw.attackPreview;
+                   || vrwInBox(obj) || obj == vrw.attackPreview
+                   || ((void*)obj == vrw.followShip && vrwFollowing(obj));
             radius = vrwHullRadius(obj) * 1.15f;
             /* PC VR 0.12.1: a ring sized to the hull is a pixel or two on a
                ship tens of kilometres off, so below a minimum size in the
