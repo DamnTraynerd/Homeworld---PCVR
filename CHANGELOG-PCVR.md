@@ -2,9 +2,18 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.18"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.19"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.19 — guard and special ability
+- **Guard**: start a move with A, point at one of your own (or an allied)
+  ships, hold the right grip - "Guard" shows on the HUD - and tap A. The
+  selected ships guard it, and say so. Plain A still docks where it can.
+- **Special ability on d-pad down**: the selected ships use their special
+  ability (cloak, defense field, speed burst and so on - Homeworld's Z key).
+  The HUD says how many ships used it, or that none can.
+- Undo is no longer on the d-pad; it stays on the tablet's Orders tab.
 
 ## 0.18 — instant boxes, focus box, tablet fix
 - **No waiting for boxes**: the select box (trigger), attack box (X) and

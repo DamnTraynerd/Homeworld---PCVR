@@ -4,6 +4,6 @@
 #ifndef ___PCVRVERSION_H
 #define ___PCVRVERSION_H
 #if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
-#define HW_PCVR_VERSION             "0.18"
+#define HW_PCVR_VERSION             "0.19"
 #endif
 #endif

@@ -534,6 +534,9 @@ typedef struct {
     bool32       tabletLooked;      /* the head is facing the tablet */
     real32       tabletFade;        /* 1 solid .. VR_TABLET_FAINT */
     Uint32       noticeUntilMs;     /* "Orders unavailable" shown until */
+    char         infoText[96];      /* PC VR 0.19: short info banner */
+    Uint32       infoUntilMs;
+    bool32       infoGood;
     unsigned int eyeDepth[VR_EYE_COUNT];
     /* Optional multisampling: each eye renders into eyeMsaaFbo and is
        resolved into the swapchain image through eyeFbo. eyeSamples is 0 when
@@ -2831,6 +2834,52 @@ static void vrDrawNoticeBanner(void)
     sdword cx = MAIN_WindowWidth / 2;
     sdword lineHeight;
 
+    /* PC VR 0.19: info banner - a special ability's result, or "Guard"
+       while right grip + A is aimed at one of your ships */
+    if (vr.worldInteractive && !vrWorldManagerActive() && SDL_GetTicks() >= vr.noticeUntilMs)
+    {
+        char const* title = NULL;
+        char const* text = NULL;
+        bool32 good = TRUE;
+
+        if (vr.contextGestureHand >= 0 && vr.contextGestureMode == VR_CONTEXT_MOVE
+            && vrWorldMoveSnapped()
+            && vrWorldContextIntent(vr.contextGestureHand) == VRW_INTENT_GUARD)
+        {
+            title = "Guard";
+            text = "Tap A to guard this ship";
+        }
+        else if (SDL_GetTicks() < vr.infoUntilMs)
+        {
+            title = vr.infoGood ? "Special ability" : "Special ability";
+            text = vr.infoText;
+            good = vr.infoGood;
+        }
+        if (title != NULL)
+        {
+            bool32 const wasPrim = primModeEnabled;
+            fonthandle prevFont;
+            rectangle r;
+            sdword cx = MAIN_WindowWidth / 2, lh;
+
+            primModeSet2();
+            prevFont = fontMakeCurrent(vrCardFont());
+            lh = fontHeight("Ay");
+            r.x0 = cx - 190; r.x1 = cx + 190;
+            r.y0 = 150; r.y1 = r.y0 + lh * 2 + 18;
+            primRectSolid2(&r, colRGB(14, 22, 32));
+            primRectOutline2(&r, 2, good ? colRGB(120, 230, 170) : colRGB(150, 160, 175));
+            fontPrint(cx - fontWidth((char*)title) / 2, r.y0 + 6,
+                      good ? colRGB(150, 255, 190) : colRGB(190, 200, 210), (char*)title);
+            fontPrint(cx - fontWidth((char*)text) / 2, r.y0 + 10 + lh,
+                      colRGB(210, 225, 235), (char*)text);
+            fontMakeCurrent(prevFont);
+            if (!wasPrim)
+            {
+                primModeClear2();
+            }
+        }
+    }
     if (vrWorldTakeOrdersRefused() && vr.worldInteractive)
     {
         if (SDL_GetTicks() >= vr.noticeUntilMs)
@@ -3067,6 +3116,7 @@ static void vrCardDrawControls(vrcard const* card, sdword top)
         {"Trigger twice",        "all of that type"},
         {"Hold trigger, drag",   "select box (green)"},
         {"Hold grip + select",   "add to selection"},
+        {"Grip + A on own ship", "guard it"},
         {"Trigger on enemy",     "attack it"},
         {attackKey,              "attack what you point at"},
         {attackHold,             "attack box (red)"},
@@ -3084,7 +3134,7 @@ static void vrCardDrawControls(vrcard const* card, sdword top)
         {"Stick",                "glide across the map"},
         {"Click stick", vr.pauseOnDpad ? "focus on selection" : "pause (hold: focus)"},
         {vr.pauseOnDpad ? "D-pad up" : "", vr.pauseOnDpad ? "pause / resume" : NULL},
-        {vr.pauseOnDpad ? "D-pad down" : "", vr.pauseOnDpad ? "undo" : NULL},
+        {vr.pauseOnDpad ? "D-pad down" : "", vr.pauseOnDpad ? "special ability" : NULL},
         {vr.pauseOnDpad ? "D-pad left" : "", vr.pauseOnDpad ? "next group (hold: warships)" : NULL},
         {vr.pauseOnDpad ? "D-pad right / View" : "Y", "game menu"},
     };
@@ -4554,7 +4604,7 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
     if (hand == VR_HAND_RIGHT)
     {
         vrKeysLabel(lx, 6, "Trg", "select (hold: box)");
-        vrKeysLabel(lx, 6 + lh + 4, "Grp", "hold: add to selection");
+        vrKeysLabel(lx, 6 + lh + 4, "Grp", "add to sel. / +A: guard");
         if (frame)
         {
             vrKeysButton(cx, cy - 26, "Y", TRUE);
@@ -4590,7 +4640,7 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
             vrKeysButton(cx + 24, cy, ">", FALSE);
             vrKeysButton(cx, cy + 24, "v", FALSE);
             vrKeysLabel(lx, cy - 34, "^", "pause / resume");
-            vrKeysLabel(lx, cy - 34 + lh + 4, "v", "undo");
+            vrKeysLabel(lx, cy - 34 + lh + 4, "v", "special ability");
             vrKeysLabel(lx, cy - 34 + 2 * (lh + 4), "<", "next group (hold: warships)");
             vrKeysLabel(lx, cy - 34 + 3 * (lh + 4), ">", "game menu");
         }
@@ -5745,13 +5795,17 @@ static void vrUpdateInput(XrTime time)
             vrTogglePause();
             vrHapticPulse(VR_HAND_LEFT, 0.30f, 26000000);
         }
+        /* PC VR 0.19: d-pad down is the selection's special ability
+           (Homeworld's Z); undo stays on the tablet's Orders tab */
         if (undo && !vr.prevUndo && vr.worldInteractive && !vrWorldManagerActive())
         {
-            bool32 undone = vrWorldCommand(VRW_CMD_UNDO, 0);
+            sdword used = vrWorldSpecialActivate(vr.infoText, (sdword)sizeof(vr.infoText));
 
-            vrHapticPulse(VR_HAND_LEFT, undone ? 0.34f : 0.12f,
-                          undone ? 30000000 : 16000000);
-            SDL_Log("VR: undo via d-pad down, applied=%d", (int)undone);
+            vr.infoGood = used > 0;
+            vr.infoUntilMs = SDL_GetTicks() + (vrTest.active ? 30000u : 2200u);
+            vrHapticPulse(VR_HAND_LEFT, used > 0 ? 0.40f : 0.12f,
+                          used > 0 ? 32000000 : 16000000);
+            SDL_Log("VR: special via d-pad down - %d ship(s): %s", (int)used, vr.infoText);
         }
         vr.prevPause = pause;
         vr.prevUndo = undo;
@@ -7035,6 +7089,8 @@ static void vrUpdateInput(XrTime time)
         }
     }
 
+    vrWorldSetGuardModifier(vr.worldInteractive && !managerActive && grip[VR_HAND_RIGHT]);
+
     /* left X held: Shift, for adding to the selection. Never leak a
        modifier into a modal manager panel. */
     {
@@ -7169,8 +7225,7 @@ static void vrUpdateInput(XrTime time)
                         vr.stickClickKey[hand] = 0;
                         continue;
                     }
-                    vr.stickClickKey[hand] =
-                        vrActionPressedHand(vr.gripAction, VR_HAND_RIGHT) ? SDLK_r : SDLK_m;
+                    vr.stickClickKey[hand] = SDLK_m;
                 }
                 else
                 {

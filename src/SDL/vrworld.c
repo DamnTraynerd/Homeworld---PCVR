@@ -2285,6 +2285,15 @@ void vrWorldSweepCancel(void)
 /*-----------------------------------------------------------------------------
     Orders
 ----------------------------------------------------------------------------*/
+/* PC VR 0.19: the right grip, held while A points at one of your own (or an
+   allied) ships, turns "go to it" into "guard it" */
+static bool32 vrwGuardModifier = FALSE;
+
+void vrWorldSetGuardModifier(bool32 held)
+{
+    vrwGuardModifier = held;
+}
+
 vrworldintent vrWorldContextIntent(sdword hand)
 {
     SpaceObjRotImpTarg* obj = vrw.ray[hand].valid ? vrw.ray[hand].hover : NULL;
@@ -2297,6 +2306,15 @@ vrworldintent vrWorldContextIntent(sdword hand)
     if (selSelected.numShips == 0 || vrwOrdersLocked())
     {
         return VRW_INTENT_INVALID;
+    }
+    if (vrwGuardModifier && obj->objtype == OBJ_ShipType && !(obj->flags & SOF_Dead)
+        && (((Ship*)obj)->playerowner == universe.curPlayerPtr
+            || allianceIsShipAlly((Ship*)obj, universe.curPlayerPtr))
+        && !ShipInSelection((SelectCommand*)&selSelected, (Ship*)obj))
+    {
+        capable = selSelected;
+        MakeShipsGuardCapable((SelectCommand*)&capable);
+        return capable.numShips > 0 ? VRW_INTENT_GUARD : VRW_INTENT_INVALID;
     }
     /* Single-click-special ships take precedence, as in mrObjectClick: a
        Salvage Corvette pointed at a derelict salvages it, a Repair Corvette
@@ -2414,6 +2432,28 @@ bool32 vrWorldContextOrder(sdword hand)
         }
         clWrapSpecial(&universe.mainCommandLayer, (SelectCommand*)&tempSelection,
                       (SpecialCommand*)&targets);
+        return TRUE;
+    }
+
+    if (intent == VRW_INTENT_GUARD)
+    {                                                       //PC VR 0.19: guard it
+        MaxSelection protectOne;
+
+        tempSelection = selSelected;
+        MakeShipsGuardCapable((SelectCommand*)&tempSelection);
+        if (tempSelection.numShips == 0)
+        {
+            return FALSE;
+        }
+        protectOne.numShips = 1;
+        protectOne.ShipPtr[0] = (Ship*)obj;
+        MakeShipMastersIncludeSlaves((SelectCommand*)&protectOne);
+        speechEvent(tempSelection.ShipPtr[0], COMM_Guard, 0);
+        clWrapProtect(&universe.mainCommandLayer, (SelectCommand*)&tempSelection,
+                      (ProtectCommand*)&protectOne);
+        tutGameMessage("Game_ClickGuard");
+        SDL_Log("VR: %d ship(s) guard %s", (int)tempSelection.numShips,
+                ShipTypeToStr(((Ship*)obj)->shiptype));
         return TRUE;
     }
 
@@ -3540,6 +3580,53 @@ bool32 vrWorldFocusBox(real32 const eye[3], real32 const axes[3][3], real32 cons
     vrw.followShip = group.numShips == 1 ? (void*)group.ShipPtr[0] : NULL;
     SDL_Log("VR: focus box - following %d object(s)", (int)group.numShips);
     return TRUE;
+}
+
+/* PC VR 0.19: d-pad down - the selection's own special ability (Homeworld's
+   Z): cloak, defense field, gravity well and the like. Returns how many
+   ships used it, and describes it in 'what'. */
+sdword vrWorldSpecialActivate(char* what, sdword whatSize)
+{
+    MaxSelection capable;
+    sdword n;
+
+    if (what != NULL && whatSize > 0)
+    {
+        what[0] = '\0';
+    }
+    if (!vrw.worldValid || selSelected.numShips == 0)
+    {
+        if (what) snprintf(what, (size_t)whatSize, "No ships selected");
+        return 0;
+    }
+    capable = selSelected;
+    MakeShipsSpecialActivateCapable((SelectCommand*)&capable);
+    vrwDropSalvageCorvettes((SelectCommand*)&capable);
+    n = capable.numShips;
+    if (n == 0)
+    {
+        if (what) snprintf(what, (size_t)whatSize, "No special ability in this selection");
+        return 0;
+    }
+    if (!vrWorldCommand(VRW_CMD_SPECIAL, 0))
+    {
+        if (what) snprintf(what, (size_t)whatSize, "Special ability unavailable now");
+        return 0;
+    }
+    if (what)
+    {
+        if (n == selSelected.numShips)
+        {
+            snprintf(what, (size_t)whatSize, "%d ship%s used %s special ability",
+                     (int)n, n == 1 ? "" : "s", n == 1 ? "its" : "their");
+        }
+        else
+        {
+            snprintf(what, (size_t)whatSize, "%d of %d ships used their special ability",
+                     (int)n, (int)selSelected.numShips);
+        }
+    }
+    return n;
 }
 
 bool32 vrWorldSensorsActive(void)
@@ -4932,6 +5019,7 @@ void vrWorldDrawOverlays(void)
             case VRW_INTENT_ATTACK:     rayColor = colRGB(255, 70, 70); break;
             case VRW_INTENT_HARVEST:    rayColor = colRGB(255, 190, 55); break;
             case VRW_INTENT_DOCK:       rayColor = colRGB(80, 220, 255); break;
+            case VRW_INTENT_GUARD:      rayColor = colRGB(150, 255, 190); break;
             case VRW_INTENT_SPECIAL:    rayColor = colRGB(190, 130, 255); break;
             case VRW_INTENT_MOVE:       rayColor = colRGB(255, 255, 255); break;
             case VRW_INTENT_PANEL:      rayColor = colRGB(70, 220, 255); break;
