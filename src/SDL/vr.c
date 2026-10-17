@@ -355,6 +355,10 @@ typedef struct {
     XrAction     undoAction;        /* Steam Frame: left d-pad down */
     XrAction     viewModeAction;    /* Steam Frame: right Y - sensor view */
     XrAction     attackAction;      /* Steam Frame: right X - attack / attack box */
+    XrAction     guardAction;       /* PC VR 0.20: Steam Frame right shoulder - guard */
+    bool32       guardActive;       /* shoulder held: guard tool */
+    bool32       boxGuard;          /* the box is a guard box */
+    bool32       prevGuard;
     bool32       attackViaBack;     /* other controllers: attack held on B */
     bool32       prevAttack;
     XrTime       attackPressTime;
@@ -1188,6 +1192,10 @@ static bool32 vrCreateActions(void)
     strcpy(actionInfo.localizedActionName, "Attack (hold for attack box)");
     VR_CHECK("xrCreateAction attack", xrCreateAction(vr.actionSet, &actionInfo, &vr.attackAction));
 
+    strcpy(actionInfo.actionName, "guard");
+    strcpy(actionInfo.localizedActionName, "Guard (hold for guard box)");
+    VR_CHECK("xrCreateAction guard", xrCreateAction(vr.actionSet, &actionInfo, &vr.guardAction));
+
     strcpy(actionInfo.actionName, "groups");
     strcpy(actionInfo.localizedActionName, "Next group (hold: all combat ships)");
     VR_CHECK("xrCreateAction groups", xrCreateAction(vr.actionSet, &actionInfo, &vr.groupsAction));
@@ -1413,8 +1421,42 @@ static bool32 vrCreateActions(void)
             xrStringToPath(vr.instance, "/interaction_profiles/valve/frame_controller_valve",
                            &profilePath);
             suggested.interactionProfile = profilePath;
-            suggested.countSuggestedBindings = n;
             suggested.suggestedBindings = list;
+            /* PC VR 0.20: guard on the right shoulder button. The exact input
+               name is not documented here, so try the likely ones in turn; a
+               refused name must not cost the rest of the layout. */
+            {
+                static char const* const shoulder[] = {
+                    "/user/hand/right/input/shoulder/click",
+                    "/user/hand/right/input/shoulder/value",
+                    "/user/hand/right/input/bumper/click",
+                    "/user/hand/right/input/bumper/value",
+                };
+                uword sh;
+                bool32 accepted = FALSE;
+
+                for (sh = 0; sh < sizeof(shoulder) / sizeof(shoulder[0]) && !accepted; sh++)
+                {
+                    list[n].action = vr.guardAction;
+                    xrStringToPath(vr.instance, shoulder[sh], &list[n].binding);
+                    suggested.countSuggestedBindings = n + 1;
+                    if (XR_SUCCEEDED(xrSuggestInteractionProfileBindings(vr.instance, &suggested)))
+                    {
+                        accepted = TRUE;
+                        SDL_Log("VR: Steam Frame guard bound to %s", shoulder[sh]);
+                    }
+                    else
+                    {
+                        SDL_Log("VR: Steam Frame refused %s for guard", shoulder[sh]);
+                    }
+                }
+                if (accepted)
+                {
+                    goto frameBindingsDone;
+                }
+                SDL_Log("VR: no shoulder button for guard; guard stays on the tablet");
+            }
+            suggested.countSuggestedBindings = n;
             if (XR_FAILED(xrSuggestInteractionProfileBindings(vr.instance, &suggested)))
             {
                 /* PC VR 0.11: right X is new; if the runtime does not know
@@ -1445,6 +1487,8 @@ static bool32 vrCreateActions(void)
             {
                 SDL_Log("VR: Steam Frame bindings suggested");
             }
+frameBindingsDone:
+            ;
         }
 
         for (e = 0; e < sizeof(extra) / sizeof(extra[0]); e++)
@@ -1638,7 +1682,7 @@ typedef struct {
     bool32 active;
     char   path[512];
     XrPosef pose[VR_HAND_COUNT];
-    bool32 button[VR_HAND_COUNT][10];
+    bool32 button[VR_HAND_COUNT][11];
     real32 stick[VR_HAND_COUNT][2];
 } vrtestinput;
 
@@ -1704,12 +1748,12 @@ static void vrTestInputRead(void)
         }
         else if (strcmp(cmd, "btn") == 0 && sscanf(line, "%*s %*s %15s %f", name, &a) == 2)
         {
-            static char const* names[10] = {"select", "context", "back", "grip",
+            static char const* names[11] = {"select", "context", "back", "grip",
                                             "stickclick", "pause", "undo", "view",
-                                            "attack", "groups"};
+                                            "attack", "groups", "guard"};
             uword i;
 
-            for (i = 0; i < 10; i++)
+            for (i = 0; i < 11; i++)
             {
                 if (strcmp(name, names[i]) == 0)
                 {
@@ -2842,14 +2886,7 @@ static void vrDrawNoticeBanner(void)
         char const* text = NULL;
         bool32 good = TRUE;
 
-        if (vr.contextGestureHand >= 0 && vr.contextGestureMode == VR_CONTEXT_MOVE
-            && vrWorldMoveSnapped()
-            && vrWorldContextIntent(vr.contextGestureHand) == VRW_INTENT_GUARD)
-        {
-            title = "Guard";
-            text = "Tap A to guard this ship";
-        }
-        else if (SDL_GetTicks() < vr.infoUntilMs)
+        if (SDL_GetTicks() < vr.infoUntilMs)
         {
             title = vr.infoGood ? "Special ability" : "Special ability";
             text = vr.infoText;
@@ -3116,7 +3153,7 @@ static void vrCardDrawControls(vrcard const* card, sdword top)
         {"Trigger twice",        "all of that type"},
         {"Hold trigger, drag",   "select box (green)"},
         {"Hold grip + select",   "add to selection"},
-        {"Grip + A on own ship", "guard it"},
+        {"Shoulder on own ship", "guard it (drag: guard box)"},
         {"Trigger on enemy",     "attack it"},
         {attackKey,              "attack what you point at"},
         {attackHold,             "attack box (red)"},
@@ -4604,7 +4641,8 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
     if (hand == VR_HAND_RIGHT)
     {
         vrKeysLabel(lx, 6, "Trg", "select (hold: box)");
-        vrKeysLabel(lx, 6 + lh + 4, "Grp", "add to sel. / +A: guard");
+        vrKeysLabel(lx, 6 + lh + 4, "Grp", "hold: add to selection");
+        vrKeysLabel(lx, 6 + 2 * (lh + 4), "Shl", "guard (drag: guard box)");
         if (frame)
         {
             vrKeysButton(cx, cy - 26, "Y", TRUE);
@@ -5039,6 +5077,7 @@ static bool32 vrActionPressedHand(XrAction action, uword hand)
         if (action == vr.viewModeAction)   return vrTest.button[hand][7];
         if (action == vr.attackAction)     return vrTest.button[hand][8];
         if (action == vr.groupsAction)     return vrTest.button[hand][9];
+        if (action == vr.guardAction)      return vrTest.button[hand][10];
     }
 
     memset(&getInfo, 0, sizeof(getInfo));
@@ -5179,6 +5218,7 @@ static void vrBoxBegin(uword hand, bool32 attack, XrTime time,
     vr.boxLive = FALSE;
     vr.boxAttack = attack;
     vr.boxFocus = FALSE;
+    vr.boxGuard = FALSE;
     vr.boxHand = (sdword)hand;
     vr.boxPressTime = time;
     vr.boxCount = 0;
@@ -5228,15 +5268,16 @@ static void vrBoxTick(XrTime time, real32 const pos[3], real32 const dir[3], boo
         }
         vr.boxLive = TRUE;
         vrHapticPulse((uword)vr.boxHand, 0.25f, 20000000);
-        SDL_Log("VR: %s box open", vr.boxFocus ? "focus" : vr.boxAttack ? "attack" : "select");
+        SDL_Log("VR: %s box open", vr.boxGuard ? "guard" : vr.boxFocus ? "focus"
+                : vr.boxAttack ? "attack" : "select");
     }
     vr.boxRect[0] = cur[0] < vr.boxStart[0] ? cur[0] : vr.boxStart[0];
     vr.boxRect[1] = cur[1] < vr.boxStart[1] ? cur[1] : vr.boxStart[1];
     vr.boxRect[2] = cur[0] > vr.boxStart[0] ? cur[0] : vr.boxStart[0];
     vr.boxRect[3] = cur[1] > vr.boxStart[1] ? cur[1] : vr.boxStart[1];
-    if (vr.boxFocus)
+    if (vr.boxFocus || vr.boxGuard)
     {
-        return;                         //a focus box has no preview to update
+        return;                         //focus and guard boxes have no preview
     }
     {
         sdword count = vrWorldBoxUpdate(vr.boxAttack, vr.boxEye,
@@ -6978,6 +7019,59 @@ static void vrUpdateInput(XrTime time)
                         boxed ? "box" : "tap", (int)issued, (int)count);
             }
         }
+        /* PC VR 0.20 right shoulder: guard. Held, a shield rides the laser;
+           released without moving on one of your ships, the selection guards
+           it; dragged, a violet guard box - the selection guards every one of
+           your ships inside it. */
+        {
+            bool32 guardDown = vrActionPressedHand(vr.guardAction, VR_HAND_RIGHT);
+
+            if (guardDown && !vr.prevGuard && !managerActive && !keysOpen
+                && vr.boxHand < 0 && vr.attackGestureHand < 0
+                && vr.selectGestureHand != VR_HAND_RIGHT
+                && vr.contextGestureHand != VR_HAND_RIGHT)
+            {
+                vrBoxBegin(VR_HAND_RIGHT, FALSE, time, pos[VR_HAND_RIGHT],
+                           dir[VR_HAND_RIGHT], tracked[VR_HAND_RIGHT]);
+                vr.boxGuard = TRUE;
+                vr.guardActive = TRUE;
+                vrWorldSetGuardTool(TRUE);
+                vrHapticPulse(VR_HAND_RIGHT, 0.15f, 12000000);
+            }
+            else if (vr.guardActive && vr.boxHand != VR_HAND_RIGHT)
+            {
+                vr.guardActive = FALSE;                     //cancelled with B
+                vrWorldSetGuardTool(FALSE);
+            }
+            else if (vr.guardActive && guardDown)
+            {
+                vrBoxTick(time, pos[VR_HAND_RIGHT], dir[VR_HAND_RIGHT],
+                          tracked[VR_HAND_RIGHT]);
+            }
+            else if (vr.guardActive && !guardDown)
+            {
+                bool32 boxed = vr.boxLive, done;
+
+                if (boxed)
+                {
+                    done = vrWorldGuardBox(vr.boxEye, (real32 const (*)[3])vr.boxAxes,
+                                           vr.boxRect);
+                    vr.boxLive = FALSE;
+                }
+                else
+                {
+                    done = vrWorldGuardPointed(VR_HAND_RIGHT);
+                }
+                vrBoxEnd();
+                vr.boxGuard = FALSE;
+                vr.guardActive = FALSE;
+                vrWorldSetGuardTool(FALSE);
+                vrHapticPulse(VR_HAND_RIGHT, done ? 0.46f : 0.10f,
+                              done ? 38000000 : 14000000);
+                SDL_Log("VR: guard %s issued=%d", boxed ? "box" : "tap", (int)done);
+            }
+            vr.prevGuard = guardDown;
+        }
         /* PC VR 0.18 left trigger: tap follows what the left laser is on;
            press and drag draws a yellow box, and letting go focuses the view
            on everything inside it - any side, rocks included */
@@ -7088,8 +7182,6 @@ static void vrUpdateInput(XrTime time)
             vrWorldSetIntent((sdword)hand, intent);
         }
     }
-
-    vrWorldSetGuardModifier(vr.worldInteractive && !managerActive && grip[VR_HAND_RIGHT]);
 
     /* left X held: Shift, for adding to the selection. Never leak a
        modifier into a modal manager panel. */
@@ -8290,17 +8382,19 @@ static void vrDrawRoomOverlays(uword eye)
             }
         }
         /* PC VR 0.16: cyan with a "+" while the right grip makes it add */
-        bool32 adding = !vr.boxAttack && !vr.boxFocus
+        bool32 adding = !vr.boxAttack && !vr.boxFocus && !vr.boxGuard
                      && (vr.selectAdditive || vr.handGrip[VR_HAND_RIGHT]);
 
-        if (vr.boxFocus)       glColor4f(1.0f, 0.85f, 0.25f, 0.10f);
+        if (vr.boxGuard)       glColor4f(0.74f, 0.58f, 1.0f, 0.12f);
+        else if (vr.boxFocus)  glColor4f(1.0f, 0.85f, 0.25f, 0.10f);
         else if (vr.boxAttack) glColor4f(1.0f, 0.25f, 0.20f, 0.12f);
         else if (adding)   glColor4f(0.25f, 0.85f, 1.0f, 0.12f);
         else               glColor4f(0.30f, 1.0f, 0.45f, 0.10f);
         glBegin(GL_QUADS);
         for (i = 0; i < 4; i++) glVertex3f(c[i][0], c[i][1], c[i][2]);
         glEnd();
-        if (vr.boxFocus)       glColor4f(1.0f, 0.88f, 0.35f, 0.95f);
+        if (vr.boxGuard)       glColor4f(0.78f, 0.64f, 1.0f, 0.95f);
+        else if (vr.boxFocus)  glColor4f(1.0f, 0.88f, 0.35f, 0.95f);
         else if (vr.boxAttack) glColor4f(1.0f, 0.30f, 0.25f, 0.90f);
         else if (adding)   glColor4f(0.35f, 0.90f, 1.0f, 0.95f);
         else               glColor4f(0.35f, 1.0f, 0.50f, 0.90f);
@@ -8308,6 +8402,27 @@ static void vrDrawRoomOverlays(uword eye)
         glBegin(GL_LINE_LOOP);
         for (i = 0; i < 4; i++) glVertex3f(c[i][0], c[i][1], c[i][2]);
         glEnd();
+        if (vr.boxGuard)
+        {
+            /* a shield in the top corner, like the "+" on an adding box */
+            real32 xr = tx[0] > tx[1] ? tx[0] : tx[1];
+            real32 yt = ty[0] > ty[2] ? ty[0] : ty[2];
+            real32 a = 0.018f, cx = xr - 0.036f, cy = yt - 0.040f;
+            real32 const sx[6] = {-1.0f, 1.0f, 1.0f, 0.0f, -1.0f, -1.0f};
+            real32 const sy[6] = { 1.0f, 1.0f, -0.1f, -1.3f, -0.1f, 1.0f};
+
+            glLineWidth(3.0f);
+            glBegin(GL_LINE_STRIP);
+            for (i = 0; i < 6; i++)
+            {
+                real32 px = cx + sx[i] * a, py = cy + sy[i] * a;
+
+                glVertex3f(vr.boxEye[0] + (vr.boxAxes[2][0] + vr.boxAxes[0][0] * px + vr.boxAxes[1][0] * py) * VR_BOX_PLANE,
+                           vr.boxEye[1] + (vr.boxAxes[2][1] + vr.boxAxes[0][1] * px + vr.boxAxes[1][1] * py) * VR_BOX_PLANE,
+                           vr.boxEye[2] + (vr.boxAxes[2][2] + vr.boxAxes[0][2] * px + vr.boxAxes[1][2] * py) * VR_BOX_PLANE);
+            }
+            glEnd();
+        }
         if (adding)
         {
             real32 xr = tx[0] > tx[1] ? tx[0] : tx[1];

@@ -2,9 +2,20 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.19"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.20"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.20 — guard on the shoulder button
+- **Guard moves to the right shoulder button** (Steam Frame). Hold it and a
+  shield icon rides the tip of the laser - violet over a ship your
+  selection can guard, grey otherwise. Let go on one of your ships and the
+  selected ships guard it. Drag instead and a violet guard box opens, with a
+  shield in its corner: the selection guards every one of your ships inside
+  it.
+- The right grip goes back to only adding to the selection.
+- The game tries the likely names for the shoulder button and writes the
+  one SteamVR accepts to homeworld-log.txt ("guard bound to ...").
 
 ## 0.19 — guard and special ability
 - **Guard**: start a move with A, point at one of your own (or an allied)

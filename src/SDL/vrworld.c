@@ -157,6 +157,7 @@ extern bool32 gameIsRunning;                                //Globals.c
 #define VRW_SENSOR_FLASH_PERIOD  0.28f   /* seconds per half cycle */
 /* Class glyph size as a fraction of the view span, so it holds its apparent
    size however far the camera has been pulled back. */
+#define VRW_GUARD_COLOR         colRGB(190, 150, 255)   /* PC VR 0.20: violet */
 #define VRW_SENSOR_GLYPH_FRAC    0.0075f  /* PC VR 0.15: smaller (was 0.010) */
 /* Camera range in the sensor view, as multiples of the span */
 #define VRW_SENSOR_ZOOM_MIN      0.06f
@@ -2285,13 +2286,122 @@ void vrWorldSweepCancel(void)
 /*-----------------------------------------------------------------------------
     Orders
 ----------------------------------------------------------------------------*/
-/* PC VR 0.19: the right grip, held while A points at one of your own (or an
-   allied) ships, turns "go to it" into "guard it" */
-static bool32 vrwGuardModifier = FALSE;
+/* PC VR 0.20: guard is the right shoulder button - see vrWorldGuardPointed */
+static SpaceObjRotImpTarg* vrwNearestShipToRay(vrwray const* ray, bool32 enemiesOnly);
+static bool32 vrwBoxContains(SpaceObjRotImpTarg const* obj, real32 const eye[3],
+                             real32 const axes[3][3], real32 const rect[4]);
+static bool32 vrwGuardTool = FALSE;
 
-void vrWorldSetGuardModifier(bool32 held)
+/* can 'obj' be guarded by the current selection? */
+static bool32 vrwGuardable(SpaceObjRotImpTarg const* obj)
 {
-    vrwGuardModifier = held;
+    MaxSelection capable;
+
+    if (obj == NULL || obj->objtype != OBJ_ShipType || (obj->flags & SOF_Dead)
+        || selSelected.numShips == 0 || vrwOrdersLocked())
+    {
+        return FALSE;
+    }
+    if (!(((Ship*)obj)->playerowner == universe.curPlayerPtr
+          || allianceIsShipAlly((Ship*)obj, universe.curPlayerPtr))
+        || ShipInSelection((SelectCommand*)&selSelected, (Ship*)obj))
+    {
+        return FALSE;
+    }
+    capable = selSelected;
+    MakeShipsGuardCapable((SelectCommand*)&capable);
+    return capable.numShips > 0;
+}
+
+/* the selection guards 'targets' (as Homeworld's guard click / guard box) */
+static bool32 vrwGuardThese(MaxSelection* targets)
+{
+    MaxSelection guards;
+
+    if (targets->numShips == 0 || selSelected.numShips == 0 || vrwOrdersBlocked())
+    {
+        return FALSE;
+    }
+    guards = selSelected;
+    MakeShipsGuardCapable((SelectCommand*)&guards);
+    if (guards.numShips == 0)
+    {
+        return FALSE;
+    }
+    MakeShipMastersIncludeSlaves((SelectCommand*)targets);
+    vrWorldPathCancel();
+    speechEvent(guards.ShipPtr[0], COMM_Guard, 0);
+    clWrapProtect(&universe.mainCommandLayer, (SelectCommand*)&guards,
+                  (ProtectCommand*)targets);
+    tutGameMessage("Game_ClickGuard");
+    SDL_Log("VR: %d ship(s) guard %d ship(s) (first %s)", (int)guards.numShips,
+            (int)targets->numShips, ShipTypeToStr(targets->ShipPtr[0]->shiptype));
+    return TRUE;
+}
+
+void vrWorldSetGuardTool(bool32 active)
+{
+    vrwGuardTool = active;
+}
+
+bool32 vrWorldGuardPointed(sdword hand)
+{
+    vrwray const* ray;
+    SpaceObjRotImpTarg* obj;
+    MaxSelection one;
+
+    if (hand < 0 || hand >= VRW_HAND_COUNT || !vrw.worldValid)
+    {
+        return FALSE;
+    }
+    ray = &vrw.ray[hand];
+    if (!ray->valid)
+    {
+        return FALSE;
+    }
+    obj = ray->hover;
+    if (!vrwGuardable(obj))
+    {
+        SpaceObjRotImpTarg* nearShip = vrwNearestShipToRay(ray, FALSE);
+
+        obj = vrwGuardable(nearShip) ? nearShip : NULL;
+    }
+    if (obj == NULL)
+    {
+        SDL_Log("VR: guard - nothing guardable under the laser");
+        return FALSE;
+    }
+    one.numShips = 1;
+    one.ShipPtr[0] = (Ship*)obj;
+    return vrwGuardThese(&one);
+}
+
+bool32 vrWorldGuardBox(real32 const eye[3], real32 const axes[3][3], real32 const rect[4])
+{
+    Node* node;
+    MaxSelection group;
+
+    if (!vrw.worldValid || vrw.scale <= 0.0f)
+    {
+        return FALSE;
+    }
+    group.numShips = 0;
+    for (node = universe.RenderList.head;
+         node != NULL && group.numShips < COMMAND_MAX_SHIPS; node = node->next)
+    {
+        SpaceObjRotImpTarg* obj = (SpaceObjRotImpTarg*)listGetStructOfNode(node);
+
+        if (vrwGuardable(obj) && vrwBoxContains(obj, eye, axes, rect))
+        {
+            group.ShipPtr[group.numShips++] = (Ship*)obj;
+        }
+    }
+    if (group.numShips == 0)
+    {
+        SDL_Log("VR: guard box - no ships of yours inside");
+        return FALSE;
+    }
+    return vrwGuardThese(&group);
 }
 
 vrworldintent vrWorldContextIntent(sdword hand)
@@ -2306,15 +2416,6 @@ vrworldintent vrWorldContextIntent(sdword hand)
     if (selSelected.numShips == 0 || vrwOrdersLocked())
     {
         return VRW_INTENT_INVALID;
-    }
-    if (vrwGuardModifier && obj->objtype == OBJ_ShipType && !(obj->flags & SOF_Dead)
-        && (((Ship*)obj)->playerowner == universe.curPlayerPtr
-            || allianceIsShipAlly((Ship*)obj, universe.curPlayerPtr))
-        && !ShipInSelection((SelectCommand*)&selSelected, (Ship*)obj))
-    {
-        capable = selSelected;
-        MakeShipsGuardCapable((SelectCommand*)&capable);
-        return capable.numShips > 0 ? VRW_INTENT_GUARD : VRW_INTENT_INVALID;
     }
     /* Single-click-special ships take precedence, as in mrObjectClick: a
        Salvage Corvette pointed at a derelict salvages it, a Repair Corvette
@@ -2432,28 +2533,6 @@ bool32 vrWorldContextOrder(sdword hand)
         }
         clWrapSpecial(&universe.mainCommandLayer, (SelectCommand*)&tempSelection,
                       (SpecialCommand*)&targets);
-        return TRUE;
-    }
-
-    if (intent == VRW_INTENT_GUARD)
-    {                                                       //PC VR 0.19: guard it
-        MaxSelection protectOne;
-
-        tempSelection = selSelected;
-        MakeShipsGuardCapable((SelectCommand*)&tempSelection);
-        if (tempSelection.numShips == 0)
-        {
-            return FALSE;
-        }
-        protectOne.numShips = 1;
-        protectOne.ShipPtr[0] = (Ship*)obj;
-        MakeShipMastersIncludeSlaves((SelectCommand*)&protectOne);
-        speechEvent(tempSelection.ShipPtr[0], COMM_Guard, 0);
-        clWrapProtect(&universe.mainCommandLayer, (SelectCommand*)&tempSelection,
-                      (ProtectCommand*)&protectOne);
-        tutGameMessage("Game_ClickGuard");
-        SDL_Log("VR: %d ship(s) guard %s", (int)tempSelection.numShips,
-                ShipTypeToStr(((Ship*)obj)->shiptype));
         return TRUE;
     }
 
@@ -5069,7 +5148,53 @@ void vrWorldDrawOverlays(void)
         end.x = ray->origin.x + ray->dir.x * length;
         end.y = ray->origin.y + ray->dir.y * length;
         end.z = ray->origin.z + ray->dir.z * length;
+        if (vrwGuardTool && hand == VRW_HAND_COUNT - 1)
+        {
+            bool32 ok = vrwGuardable(ray->hover)
+                     || vrwGuardable(vrwNearestShipToRay(ray, FALSE));
+
+            rayColor = ok ? VRW_GUARD_COLOR : colRGB(150, 150, 160);
+        }
         primLine3(&ray->origin, &end, rayColor);
+
+        /* PC VR 0.20: a shield at the tip while the guard (shoulder) button
+           is held - violet over something the selection can guard */
+        if (vrwGuardTool && hand == VRW_HAND_COUNT - 1)
+        {
+            vector up = {0.0f, 0.0f, 1.0f}, side, top;
+            real32 a = length * 0.035f, mag;
+            real32 const sx[6] = {-1.0f, 1.0f, 1.0f, 0.0f, -1.0f, -1.0f};
+            real32 const sy[6] = { 1.0f, 1.0f, -0.1f, -1.3f, -0.1f, 1.0f};
+            sdword k, pass;
+
+            vecCrossProduct(side, ray->dir, up);
+            mag = fsqrt(vecMagnitudeSquared(side));
+            if (mag < 1e-4f)
+            {
+                side.x = 1.0f; side.y = 0.0f; side.z = 0.0f; mag = 1.0f;
+            }
+            vecDivideByScalar(side, mag, mag);
+            vecCrossProduct(top, side, ray->dir);
+            for (pass = 0; pass < 2; pass++)
+            {
+                color c = pass == 0 ? colRGB(10, 6, 20) : rayColor;
+
+                glLineWidth(pass == 0 ? 5.0f : 2.5f);
+                for (k = 0; k < 5; k++)
+                {
+                    vector p0, p1;
+
+                    p0.x = end.x + (side.x * sx[k] + top.x * sy[k]) * a;
+                    p0.y = end.y + (side.y * sx[k] + top.y * sy[k]) * a;
+                    p0.z = end.z + (side.z * sx[k] + top.z * sy[k]) * a;
+                    p1.x = end.x + (side.x * sx[k + 1] + top.x * sy[k + 1]) * a;
+                    p1.y = end.y + (side.y * sx[k + 1] + top.y * sy[k + 1]) * a;
+                    p1.z = end.z + (side.z * sx[k + 1] + top.z * sy[k + 1]) * a;
+                    primLine3(&p0, &p1, c);
+                }
+            }
+            glLineWidth(1.0f);
+        }
 
         /* controller gizmo: three axis rings around the hand position */
         {

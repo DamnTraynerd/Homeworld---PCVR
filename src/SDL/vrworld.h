@@ -270,7 +270,9 @@ void   vrWorldGlide(real32 forward, real32 right, real32 yawFromView, real32 sec
 /* PC VR 0.15: right stick click - follow the selection (FALSE if none) */
 bool32 vrWorldFollowSelection(void);
 bool32 vrWorldFollowPointed(sdword hand);
-void   vrWorldSetGuardModifier(bool32 held);  /* PC VR 0.19 */
+void   vrWorldSetGuardTool(bool32 active);   /* PC VR 0.20: shoulder held */
+bool32 vrWorldGuardPointed(sdword hand);
+bool32 vrWorldGuardBox(real32 const eye[3], real32 const axes[3][3], real32 const rect[4]);
 sdword vrWorldSpecialActivate(char* what, sdword whatSize);  /* PC VR 0.19 */   /* PC VR 0.16: left trigger */
 bool32 vrWorldFocusBox(real32 const eye[3], real32 const axes[3][3], real32 const rect[4]);
 /* Called by the camera each tick: TRUE (and the point) while the focus is
