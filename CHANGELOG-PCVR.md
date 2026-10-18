@@ -2,9 +2,17 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.22"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.23"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.23 — solid holographic hands
+- **New hands**: solid, see-through "holographic" hands in place of the
+  wireframe box - palm, five jointed fingers, thumb and a short forearm,
+  softly lit with glowing edges. The index finger curls as you pull the
+  trigger and the other fingers close when you squeeze the grip, easing
+  rather than snapping. Cyan normally, amber while the grip is held,
+  violet while the guard (shoulder) button is held.
 
 ## 0.22 — end-of-mission hyperspace
 - **Hyperspace to end the mission** is now on the tablet. When the mission

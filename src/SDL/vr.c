@@ -447,6 +447,8 @@ typedef struct {
     XrPosef      handPose[VR_HAND_COUNT];   /* grip (or aim) pose, LOCAL */
     bool32       handPoseValid[VR_HAND_COUNT];
     bool32       handTrigger[VR_HAND_COUNT];
+    real32       handCurlIndex[VR_HAND_COUNT];   /* PC VR 0.23: eased finger curl */
+    real32       handCurlGrip[VR_HAND_COUNT];
     bool32       handGrip[VR_HAND_COUNT];
     bool32       cinemaPlaced;      /* PC VR 0.17: cutscene / movie screen */
     Uint32       cinemaHintUntilMs; /* PC VR 0.21: "B  skip" hint */
@@ -8264,71 +8266,241 @@ static void vrRoomLine(XrPosef const* pose, real32 const a[3], real32 const b[3]
     vrRoomPoint(pose, b[0], b[1], b[2]);
 }
 
-static void vrDrawHand(uword hand)
+/* PC VR 0.23: solid holographic hands. Each part is a four-sided prism
+   between two points (palm, finger bones, thumb, forearm), lit from above,
+   see-through, with brighter edges - "commander's gloves" in the HUD's own
+   colours. The index finger curls with the trigger, the other three close
+   on the grip, all easing rather than snapping. */
+typedef struct { real32 p[8][3]; } vrhandprism;
+
+static void vrHandPrism(XrPosef const* pose, real32 const a[3], real32 const b[3],
+                        real32 wa, real32 ha, real32 wb, real32 hb,
+                        real32 const upHint[3], vrhandprism* out)
+{
+    real32 d[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+    real32 len = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    real32 sideV[3], upV[3];
+    real32 m;
+    sdword k, end;
+
+    if (len < 1e-5f)
+    {
+        len = 1e-5f;
+    }
+    d[0] /= len; d[1] /= len; d[2] /= len;
+    /* side = d x up, up = side x d */
+    sideV[0] = d[1] * upHint[2] - d[2] * upHint[1];
+    sideV[1] = d[2] * upHint[0] - d[0] * upHint[2];
+    sideV[2] = d[0] * upHint[1] - d[1] * upHint[0];
+    m = sqrtf(sideV[0] * sideV[0] + sideV[1] * sideV[1] + sideV[2] * sideV[2]);
+    if (m < 1e-5f)
+    {
+        sideV[0] = 1.0f; sideV[1] = 0.0f; sideV[2] = 0.0f; m = 1.0f;
+    }
+    for (k = 0; k < 3; k++) sideV[k] /= m;
+    upV[0] = sideV[1] * d[2] - sideV[2] * d[1];
+    upV[1] = sideV[2] * d[0] - sideV[0] * d[2];
+    upV[2] = sideV[0] * d[1] - sideV[1] * d[0];
+    for (end = 0; end < 2; end++)
+    {
+        real32 const* c = end == 0 ? a : b;
+        real32 w = (end == 0 ? wa : wb) * 0.5f, h = (end == 0 ? ha : hb) * 0.5f;
+        real32 const cs[4][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, 1}};
+
+        for (k = 0; k < 4; k++)
+        {
+            XrVector3f local, world;
+
+            local.x = c[0] + sideV[0] * w * cs[k][0] + upV[0] * h * cs[k][1];
+            local.y = c[1] + sideV[1] * w * cs[k][0] + upV[1] * h * cs[k][1];
+            local.z = c[2] + sideV[2] * w * cs[k][0] + upV[2] * h * cs[k][1];
+            vrQuatRotate(pose->orientation, local, &world);
+            out->p[end * 4 + k][0] = pose->position.x + world.x;
+            out->p[end * 4 + k][1] = pose->position.y + world.y;
+            out->p[end * 4 + k][2] = pose->position.z + world.z;
+        }
+    }
+}
+
+static void vrHandPrismDraw(vrhandprism const* pr, real32 const eye[3],
+                            real32 const rgb[3], real32 alpha)
+{
+    static sdword const faces[6][4] = {
+        {0, 1, 2, 3}, {4, 7, 6, 5}, {0, 4, 5, 1}, {1, 5, 6, 2}, {2, 6, 7, 3}, {3, 7, 4, 0}
+    };
+    real32 centre[3] = {0, 0, 0};
+    sdword f, k;
+
+    for (k = 0; k < 8; k++)
+    {
+        centre[0] += pr->p[k][0] * 0.125f;
+        centre[1] += pr->p[k][1] * 0.125f;
+        centre[2] += pr->p[k][2] * 0.125f;
+    }
+    for (f = 0; f < 6; f++)
+    {
+        real32 const* v0 = pr->p[faces[f][0]];
+        real32 const* v1 = pr->p[faces[f][1]];
+        real32 const* v2 = pr->p[faces[f][2]];
+        real32 e1[3] = {v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]};
+        real32 e2[3] = {v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]};
+        real32 n[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2],
+                       e1[0] * e2[1] - e1[1] * e2[0]};
+        real32 fc[3] = {0, 0, 0}, m, toEye, light, shade;
+
+        for (k = 0; k < 4; k++)
+        {
+            fc[0] += pr->p[faces[f][k]][0] * 0.25f;
+            fc[1] += pr->p[faces[f][k]][1] * 0.25f;
+            fc[2] += pr->p[faces[f][k]][2] * 0.25f;
+        }
+        /* outward, whatever the winding came out as */
+        if (n[0] * (fc[0] - centre[0]) + n[1] * (fc[1] - centre[1])
+            + n[2] * (fc[2] - centre[2]) < 0.0f)
+        {
+            n[0] = -n[0]; n[1] = -n[1]; n[2] = -n[2];
+        }
+        m = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (m < 1e-9f)
+        {
+            continue;
+        }
+        n[0] /= m; n[1] /= m; n[2] /= m;
+        toEye = n[0] * (eye[0] - fc[0]) + n[1] * (eye[1] - fc[1]) + n[2] * (eye[2] - fc[2]);
+        if (toEye <= 0.0f)
+        {
+            continue;                                       //facing away
+        }
+        light = n[0] * 0.30f + n[1] * 0.90f + n[2] * 0.30f; //from above
+        shade = 0.62f + 0.38f * (light > 0.0f ? light : 0.0f);
+        glColor4f(rgb[0] * shade, rgb[1] * shade, rgb[2] * shade, alpha);
+        glBegin(GL_QUADS);
+        for (k = 0; k < 4; k++)
+        {
+            glVertex3f(pr->p[faces[f][k]][0], pr->p[faces[f][k]][1], pr->p[faces[f][k]][2]);
+        }
+        glEnd();
+        /* glowing rim on the visible faces */
+        glColor4f(rgb[0] * 0.6f + 0.4f, rgb[1] * 0.6f + 0.4f, rgb[2] * 0.6f + 0.4f, 0.55f);
+        glBegin(GL_LINE_LOOP);
+        for (k = 0; k < 4; k++)
+        {
+            glVertex3f(pr->p[faces[f][k]][0], pr->p[faces[f][k]][1], pr->p[faces[f][k]][2]);
+        }
+        glEnd();
+    }
+}
+
+/* one finger: three bones from 'base', pointing -Z, curling down by 'curl'
+   (0 straight, 1 closed); 'spread' turns it sideways a little */
+static void vrHandFinger(XrPosef const* pose, real32 const base[3], real32 scale,
+                         real32 curl, real32 spread, real32 width,
+                         real32 const eye[3], real32 const rgb[3], real32 alpha)
+{
+    static real32 const bone[3] = {0.042f, 0.026f, 0.020f};
+    static real32 const bend[3] = {1.20f, 1.55f, 1.05f};   //radians at full curl
+    real32 a[3] = {base[0], base[1], base[2]};
+    real32 ang = 0.10f;                                     //a slight natural droop
+    real32 up[3] = {0.0f, 1.0f, 0.0f};
+    sdword j;
+
+    for (j = 0; j < 3; j++)
+    {
+        real32 b[3];
+        real32 l = bone[j] * scale;
+        vrhandprism pr;
+        real32 w = width * (1.0f - 0.12f * (real32)j);
+
+        ang += curl * bend[j];
+        b[0] = a[0] + sinf(spread) * cosf(ang) * l;
+        b[1] = a[1] - sinf(ang) * l;
+        b[2] = a[2] - cosf(spread) * cosf(ang) * l;
+        vrHandPrism(pose, a, b, w, w * 0.85f, w * 0.92f, w * 0.80f, up, &pr);
+        vrHandPrismDraw(&pr, eye, rgb, alpha);
+        a[0] = b[0]; a[1] = b[1]; a[2] = b[2];
+    }
+}
+
+static void vrDrawHand(uword hand, uword eye)
 {
     XrPosef const* pose = &vr.handPose[hand];
     real32 const side = (hand == VR_HAND_RIGHT) ? 1.0f : -1.0f;
-    /* a fist around the controller, in the grip pose's frame: +X right,
-       +Y up, -Z where the index finger points */
-    static real32 const box[8][3] = {
-        {-0.032f, -0.030f, -0.045f}, { 0.032f, -0.030f, -0.045f},
-        { 0.032f,  0.040f, -0.045f}, {-0.032f,  0.040f, -0.045f},
-        {-0.036f, -0.034f,  0.050f}, { 0.036f, -0.034f,  0.050f},
-        { 0.036f,  0.044f,  0.050f}, {-0.036f,  0.044f,  0.050f},
-    };
-    static sdword const edges[12][2] = {
-        {0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}
-    };
-    real32 knuckle[3] = {0.0f, 0.030f, -0.045f};
-    real32 tip[3], mid[3];
-    real32 thumbBase[3], thumbTip[3];
-    real32 arm[4][3];
-    sdword i;
+    real32 eyePos[3];
+    real32 rgb[3] = {0.45f, 0.85f, 1.0f};
+    real32 up[3] = {0.0f, 1.0f, 0.0f};
+    real32 const alpha = 0.72f;
+    vrhandprism pr;
+    real32 indexTarget, gripTarget;
 
     if (!vr.handPoseValid[hand])
     {
         return;
     }
-    if (vr.handGrip[hand])
+    eyePos[0] = vr.eyePose[eye].position.x;
+    eyePos[1] = vr.eyePose[eye].position.y;
+    eyePos[2] = vr.eyePose[eye].position.z;
+    if (hand == VR_HAND_RIGHT && vr.guardActive)
     {
-        glColor4f(1.0f, 0.72f, 0.30f, 0.95f);               /* holding the battle */
+        rgb[0] = 0.76f; rgb[1] = 0.60f; rgb[2] = 1.0f;     /* guard: violet */
     }
-    else
+    else if (vr.handGrip[hand])
     {
-        glColor4f(0.45f, 0.85f, 1.0f, 0.85f);
+        rgb[0] = 1.0f; rgb[1] = 0.72f; rgb[2] = 0.30f;     /* grip held: amber */
     }
-    glBegin(GL_LINES);
-    for (i = 0; i < 12; i++)
+
+    /* ease the fingers (once a frame, on the first eye) */
+    indexTarget = vr.handTrigger[hand] ? 0.95f : 0.18f;
+    gripTarget = vr.handGrip[hand] ? 1.0f : 0.72f;          //round the handle
+    if (eye == 0)
     {
-        vrRoomLine(pose, box[edges[i][0]], box[edges[i][1]]);
+        vr.handCurlIndex[hand] += (indexTarget - vr.handCurlIndex[hand]) * 0.30f;
+        vr.handCurlGrip[hand] += (gripTarget - vr.handCurlGrip[hand]) * 0.30f;
     }
-    /* index finger: pointing when the trigger is up, curled when pulled */
-    mid[0] = 0.0f;
-    if (vr.handTrigger[hand])
+
+    /* palm: from the wrist forward to the knuckles, a little narrower at
+       the wrist */
     {
-        mid[1] = 0.030f;  mid[2] = -0.075f;
-        tip[0] = 0.0f; tip[1] = 0.000f; tip[2] = -0.085f;
+        real32 wrist[3] = {0.0f, 0.018f, 0.050f};
+        real32 knuck[3] = {side * 0.002f, 0.026f, -0.040f};
+
+        vrHandPrism(pose, wrist, knuck, 0.058f, 0.030f, 0.074f, 0.024f, up, &pr);
+        vrHandPrismDraw(&pr, eyePos, rgb, alpha);
     }
-    else
+    /* four fingers along the knuckle row: index on the thumb side */
     {
-        mid[1] = 0.030f;  mid[2] = -0.090f;
-        tip[0] = 0.0f; tip[1] = 0.028f; tip[2] = -0.130f;
+        static real32 const xs[4] = {-0.026f, -0.009f, 0.008f, 0.024f};
+        static real32 const scale[4] = {0.96f, 1.0f, 0.94f, 0.78f};
+        static real32 const spread[4] = {-0.06f, -0.02f, 0.02f, 0.07f};
+        sdword f;
+
+        for (f = 0; f < 4; f++)
+        {
+            real32 base[3] = {side * xs[f], 0.028f, -0.040f};
+            real32 curl = f == 0 ? vr.handCurlIndex[hand] : vr.handCurlGrip[hand];
+
+            vrHandFinger(pose, base, scale[f], curl, side * spread[f],
+                         f == 3 ? 0.015f : 0.017f, eyePos, rgb, alpha);
+        }
     }
-    vrRoomLine(pose, knuckle, mid);
-    vrRoomLine(pose, mid, tip);
-    /* thumb across the top, on the inside of the hand */
-    thumbBase[0] = -side * 0.030f; thumbBase[1] = 0.040f; thumbBase[2] = 0.010f;
-    thumbTip[0] = -side * 0.012f;  thumbTip[1] = 0.058f;  thumbTip[2] = -0.040f;
-    vrRoomLine(pose, thumbBase, thumbTip);
-    /* forearm stub, so the hand reads as an arm and not a floating box */
-    arm[0][0] = -0.030f; arm[0][1] = -0.010f; arm[0][2] = 0.050f;
-    arm[1][0] =  0.030f; arm[1][1] = -0.010f; arm[1][2] = 0.050f;
-    arm[2][0] = -0.026f; arm[2][1] = -0.060f; arm[2][2] = 0.230f;
-    arm[3][0] =  0.026f; arm[3][1] = -0.060f; arm[3][2] = 0.230f;
-    vrRoomLine(pose, arm[0], arm[2]);
-    vrRoomLine(pose, arm[1], arm[3]);
-    vrRoomLine(pose, arm[2], arm[3]);
-    glEnd();
+    /* thumb: from the inside of the palm, resting across the top buttons */
+    {
+        real32 t0[3] = {-side * 0.030f, 0.018f, 0.022f};
+        real32 t1[3] = {-side * 0.036f, 0.032f, -0.012f};
+        real32 t2[3] = {-side * 0.022f, 0.040f, -0.040f};
+
+        vrHandPrism(pose, t0, t1, 0.022f, 0.020f, 0.019f, 0.017f, up, &pr);
+        vrHandPrismDraw(&pr, eyePos, rgb, alpha);
+        vrHandPrism(pose, t1, t2, 0.018f, 0.016f, 0.015f, 0.013f, up, &pr);
+        vrHandPrismDraw(&pr, eyePos, rgb, alpha);
+    }
+    /* forearm, fading back toward the elbow */
+    {
+        real32 w0[3] = {0.0f, 0.014f, 0.052f};
+        real32 w1[3] = {0.0f, -0.012f, 0.135f};
+
+        vrHandPrism(pose, w0, w1, 0.050f, 0.034f, 0.054f, 0.040f, up, &pr);
+        vrHandPrismDraw(&pr, eyePos, rgb, 0.22f);
+    }
 }
 
 static void vrDrawRoomCircle(real32 cx, real32 cy, real32 cz, real32 radius,
@@ -8418,10 +8590,21 @@ static void vrDrawRoomOverlays(uword eye)
         glEnd();
     }
 
+    /* PC VR 0.23: solid hands need to hide their own far side, but must
+       never be hidden by the battle - so depth-test them among themselves
+       in a sliver at the very front of the depth range */
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glDepthFunc(GL_LEQUAL);
+    glDepthRange(0.0, 0.002);
+    glLineWidth(1.5f);
     for (hand = 0; hand < VR_HAND_COUNT; hand++)
     {
-        vrDrawHand(hand);
+        vrDrawHand(hand, eye);
     }
+    glDepthRange(0.0, 1.0);
+    glDisable(GL_DEPTH_TEST);
+    glLineWidth(2.0f);
 
     /* PC VR 0.11 band box: red to attack, green to select, drawn on the
        plane a metre ahead it was measured on */
