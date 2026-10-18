@@ -44,6 +44,7 @@
 #include "InfoOverlay.h"
 #include "Matrix.h"
 #include "ObjTypes.h"
+#include "SinglePlayer.h"
 #include "Ping.h"
 #include "prim2d.h"
 #include "prim3d.h"
@@ -756,6 +757,14 @@ bool32 vrWorldCommandEnabled(vrworldcommand cmd, sdword arg)
             return !vrwOrdersLocked();
         case VRW_CMD_GROUP_RECALL:
             return vrWorldGroupSize(arg) > 0;
+        case VRW_CMD_HYPERSPACE:
+            /* PC VR 0.22: in the campaign this is the end-of-mission jump,
+               offered when the mission allows it - no selection needed */
+            if (singlePlayerGame)
+            {
+                return vrWorldHyperspaceReady();
+            }
+            break;
         case VRW_CMD_GROUP_STORE:
             return selSelected.numShips > 0;
         case VRW_CMD_VIEW_DISTANCE:
@@ -816,8 +825,24 @@ bool32 vrWorldCommandEnabled(vrworldcommand cmd, sdword arg)
     }
 }
 
+/* PC VR 0.22: the campaign's "Hyperspace" (end of mission) is available */
+bool32 vrWorldHyperspaceReady(void)
+{
+    extern bool32 hyperspaceOverride;
+
+    return vrw.worldValid && singlePlayerGame
+        && (singlePlayerGameInfo.playerCanHyperspace || hyperspaceOverride)
+        && singlePlayerGameInfo.hyperspaceState == NO_HYPERSPACE
+        && universe.curPlayerPtr != NULL
+        && universe.curPlayerPtr->PlayerMothership != NULL;
+}
+
 bool32 vrWorldCommandActive(vrworldcommand cmd)
 {
+    if (cmd == VRW_CMD_HYPERSPACE)
+    {
+        return vrWorldHyperspaceReady();            //lit when it is on offer
+    }
     if (!vrw.worldValid || selSelected.numShips == 0)
     {
         return FALSE;
@@ -1194,7 +1219,16 @@ bool32 vrWorldCommand(vrworldcommand cmd, sdword arg)
             vrWorldCloseManagers();
             mrResearch(NULL, NULL);
             break;
-        case VRW_CMD_HYPERSPACE: mrHyperspace(NULL, NULL);       break;
+        case VRW_CMD_HYPERSPACE:
+            /* PC VR 0.22: straight to the campaign's own jump. mrHyperspace
+               is a menu callback and dereferences its (NULL) atom. */
+            if (!singlePlayerGame || !vrWorldHyperspaceReady())
+            {
+                return FALSE;
+            }
+            SDL_Log("VR: hyperspace - leaving the mission");
+            spHyperspaceButtonPushed();
+            break;
 
         case VRW_CMD_SELECT_ALL: return vrwSelectAllVisible();
         case VRW_CMD_MOTHERSHIP:

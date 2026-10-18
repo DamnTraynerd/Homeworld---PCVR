@@ -270,6 +270,7 @@ void   vrWorldGlide(real32 forward, real32 right, real32 yawFromView, real32 sec
 /* PC VR 0.15: right stick click - follow the selection (FALSE if none) */
 bool32 vrWorldFollowSelection(void);
 bool32 vrWorldFollowPointed(sdword hand);
+bool32 vrWorldHyperspaceReady(void);   /* PC VR 0.22 */
 void   vrWorldSetGuardTool(bool32 active);   /* PC VR 0.20: shoulder held */
 bool32 vrWorldGuardPointed(sdword hand);
 bool32 vrWorldGuardBox(real32 const eye[3], real32 const axes[3][3], real32 const rect[4]);

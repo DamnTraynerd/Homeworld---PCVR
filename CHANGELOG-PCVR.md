@@ -2,9 +2,18 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.21"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.22"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.22 — end-of-mission hyperspace
+- **Hyperspace to end the mission** is now on the tablet. When the mission
+  lets you jump, a "Hyperspace ready" notice appears, the tablet turns to
+  the Fleet tab and shows a "Hyperspace - mission complete" button; the
+  Hyperspace button on the Orders tab lights up too. No ships need to be
+  selected.
+- Fixed: the Orders tab's Hyperspace button would have crashed the game if
+  pressed (it had never been enabled in the campaign until now).
 
 ## 0.21 — B skips cutscenes
 - **B skips** a cutscene or a between-mission movie (d-pad right still

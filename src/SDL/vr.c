@@ -540,6 +540,8 @@ typedef struct {
     real32       tabletFade;        /* 1 solid .. VR_TABLET_FAINT */
     Uint32       noticeUntilMs;     /* "Orders unavailable" shown until */
     char         infoText[96];      /* PC VR 0.19: short info banner */
+    char const*  infoTitle;
+    bool32       hyperReadyPrev;    /* PC VR 0.22 */
     Uint32       infoUntilMs;
     bool32       infoGood;
     unsigned int eyeDepth[VR_EYE_COUNT];
@@ -2907,6 +2909,22 @@ static void vrDrawNoticeBanner(void)
             primModeClear2();
         }
     }
+    /* PC VR 0.22: say so when the mission's hyperspace becomes available */
+    {
+        bool32 ready = vr.worldInteractive && vrWorldHyperspaceReady();
+
+        if (ready && !vr.hyperReadyPrev)
+        {
+            vr.infoTitle = "Hyperspace ready";
+            snprintf(vr.infoText, sizeof(vr.infoText), "Tablet: Fleet or Orders tab");
+            vr.infoGood = TRUE;
+            vr.infoUntilMs = SDL_GetTicks() + 6000u;
+            vrHapticPulse(VR_HAND_LEFT, 0.30f, 26000000);
+            vr.tabletTab = 2;                      /* Fleet tab */
+            SDL_Log("VR: mission hyperspace is ready");
+        }
+        vr.hyperReadyPrev = ready;
+    }
     /* PC VR 0.19: info banner - a special ability's result, or "Guard"
        while right grip + A is aimed at one of your ships */
     if (vr.worldInteractive && !vrWorldManagerActive() && SDL_GetTicks() >= vr.noticeUntilMs)
@@ -2917,7 +2935,7 @@ static void vrDrawNoticeBanner(void)
 
         if (SDL_GetTicks() < vr.infoUntilMs)
         {
-            title = vr.infoGood ? "Special ability" : "Special ability";
+            title = vr.infoTitle != NULL ? vr.infoTitle : "Special ability";
             text = vr.infoText;
             good = vr.infoGood;
         }
@@ -4427,6 +4445,13 @@ static void vrTabletLayout(vrcard const* card, bool32 draw)
             {
                 vrCardDrawStatus(card, VR_LIST_TOP);
             }
+            /* PC VR 0.22: the end-of-mission jump, front and centre */
+            if (vrWorldHyperspaceReady())
+            {
+                vrOrdersButton(VRW_CMD_HYPERSPACE, "Hyperspace - mission complete",
+                               6, card->winHeight - 76, card->winWidth - 6,
+                               card->winHeight - 42, draw);
+            }
             /* PC VR 0.14: the wheel's "Mothership" focus, here too */
             vrListAdd(VR_LI_COMMAND, 6, card->winHeight - 34, card->winWidth - 6,
                       card->winHeight - 8, (sdword)VRW_CMD_MOTHERSHIP, NULL);
@@ -5871,6 +5896,7 @@ static void vrUpdateInput(XrTime time)
         {
             sdword used = vrWorldSpecialActivate(vr.infoText, (sdword)sizeof(vr.infoText));
 
+            vr.infoTitle = "Special ability";
             vr.infoGood = used > 0;
             vr.infoUntilMs = SDL_GetTicks() + (vrTest.active ? 30000u : 2200u);
             vrHapticPulse(VR_HAND_LEFT, used > 0 ? 0.40f : 0.12f,
