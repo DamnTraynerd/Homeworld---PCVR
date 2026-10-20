@@ -2,9 +2,23 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.25"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.26"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.26 — smoother hull lighting and ship shadows
+- **Smooth hull lighting**: ships are now lit per pixel in the headset
+  instead of per corner, so light falls smoothly across curved hulls
+  rather than in bands, and a soft highlight from the mission's main light
+  slides across a hull as it turns. Faces the original artists made flat
+  stay flat.
+- **Ship shadows**: ships near your view cast shadows from the main light,
+  onto each other and onto themselves - under a Mothership's overhangs, or
+  across a frigate parked in its shade.
+- New on the Settings tab: **Hull lighting** - Classic (the original),
+  Smooth, or Shadows (the default: smooth lighting plus shadows). Shadows
+  cost the graphics card the most; step down to Smooth if the frame-rate
+  readout turns orange.
 
 ## 0.25 — sharper tablet, glowing weapons, bloom
 - **Sharper tablet and button cards**: drawn at twice the resolution, so

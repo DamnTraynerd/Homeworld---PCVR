@@ -68,6 +68,14 @@ real32 vrEyeLineScale(void);
 bool32 vrBloomApply(unsigned int srcTex, int w, int h, unsigned int dstFbo, int level);
 void vrBloomCaptureBackground(unsigned int srcFbo, int w, int h, unsigned int format);
 void vrEyeBackgroundDone(void);
+sdword vrEyeLightingMode(void);
+bool32 vrLitBegin(void);
+void vrLitMaterial(void);
+void vrLitEnd(void);
+void vrLitShipMatrix(real32 const* world);
+void vrLitEyeBegin(void);
+void vrShadowRender(real32 const center[3], real32 radius);
+void vrShadowSkip(void);
 
 #ifndef HW_VR_GL4ES
 /* PC VR: MSAA sample count for the eye renders (default 4, 0 = off). Read

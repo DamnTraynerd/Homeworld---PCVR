@@ -2823,6 +2823,9 @@ dontdraw:
                                 hmatMakeHMatFromMat(&coordMatrixForGL,&((SpaceObjRot *)spaceobj)->rotinfo.coordsys);
                                 hmatPutVectIntoHMatrixCol4(spaceobj->posinfo.position,coordMatrixForGL);
                                 glMultMatrixf((float *)&coordMatrixForGL);//ship's rotation matrix
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+                                vrLitShipMatrix((real32 const*)&coordMatrixForGL);
+#endif
 #ifdef HW_ENABLE_VR
                                 vrDebugRenderObject(OBJ_ShipType,
                                                     (real32 const*)&spaceobj->posinfo.position,
@@ -4972,3 +4975,69 @@ void rndFlush(void)
 #endif
     SDL_GL_SwapWindow(sdlwindow);
 }
+
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+/*-----------------------------------------------------------------------------
+    Name        : rndShadowCasters
+    Description : PC VR 0.26: draw the ships within radius of center into the
+                  current (shadow) depth buffer, as seen through lightView.
+                  Geometry only - Mesh.c's depth-only path skips materials.
+----------------------------------------------------------------------------*/
+void rndShadowCasters(real32 const* lightView, real32 const* center, real32 radius)
+{
+    Node* objnode;
+    sdword drawn = 0;
+
+    meshDepthOnly = TRUE;
+    for (objnode = universe.RenderList.head; objnode != NULL; objnode = objnode->next)
+    {
+        SpaceObj* spaceobj = (SpaceObj *)listGetStructOfNode(objnode);
+        Ship* ship;
+        lodinfo* lodInfo;
+        lod* level;
+        hmatrix world;
+        real32 dx, dy, dz, reach;
+
+        if (spaceobj->objtype != OBJ_ShipType || bitTest(spaceobj->flags, SOF_Cloaked)
+            || bitTest(spaceobj->flags, SOF_Hide))
+        {
+            continue;
+        }
+        ship = (Ship*)spaceobj;
+        lodInfo = spaceobj->staticinfo->staticheader.LOD;
+        if (lodInfo == NULL || ship->currentLOD >= lodInfo->nLevels)
+        {
+            continue;
+        }
+        level = &lodInfo->level[ship->currentLOD];
+        if ((level->flags & LM_LODType) != LT_Mesh || level->pData == NULL)
+        {
+            continue;
+        }
+        dx = spaceobj->posinfo.position.x - center[0];
+        dy = spaceobj->posinfo.position.y - center[1];
+        dz = spaceobj->posinfo.position.z - center[2];
+        reach = radius + spaceobj->staticinfo->staticheader.staticCollInfo.collspheresize;
+        if (dx * dx + dy * dy + dz * dz > reach * reach)
+        {
+            continue;
+        }
+        hmatMakeHMatFromMat(&world, &((SpaceObjRot *)spaceobj)->rotinfo.coordsys);
+        hmatPutVectIntoHMatrixCol4(spaceobj->posinfo.position, world);
+        glLoadMatrixf(lightView);
+        glMultMatrixf((float *)&world);
+        if (ship->bindings != NULL)
+        {
+            meshRenderShipHierarchy(ship->bindings, ship->currentLOD,
+                                    (meshdata *)level->pData, ship->colorScheme);
+        }
+        else
+        {
+            meshRender((meshdata *)level->pData, ship->colorScheme);
+        }
+        drawn++;
+    }
+    meshDepthOnly = FALSE;
+    (void)drawn;
+}
+#endif

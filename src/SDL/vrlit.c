@@ -1,0 +1,580 @@
+/*=============================================================================
+    Name    : vrlit.c
+    Purpose : PC VR 0.26 - smoother hull lighting and ship shadows in the
+              headset.
+
+    Smooth lighting: Homeworld lights hulls on the CPU, once per vertex
+    (Shader.c, shColourSet0), and the GPU blends the colours across each
+    triangle. On a headset that shows as visible facets and bands across
+    large hulls. Here the same terms - ambient, the mission's one or two
+    lights, the docking light - are worked out per pixel instead, plus a
+    soft highlight from the main light that moves as a ship turns. Faces the
+    artists made flat stay flat.
+
+    Shadows: once per frame the ships near the view are drawn from the main
+    light into a depth map; when the hulls are drawn, each pixel checks it,
+    so ships shade each other and themselves (a Mothership's shadow over a
+    frigate docking beside it).
+
+    Desktop GL only; the Quest's gl4es path never calls this. Anything
+    missing turns it off and the classic lighting carries on.
+=============================================================================*/
+
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+
+#include <math.h>
+#include <string.h>
+#include <stdlib.h>
+#include <SDL2/SDL.h>
+#include "glinc.h"
+#include "Types.h"
+#include "Vector.h"
+#include "Shader.h"
+#include "render.h"
+#include "vr.h"
+
+extern udword rndTextureEnviron;
+
+#ifndef APIENTRY
+#define APIENTRY
+#endif
+
+typedef unsigned int (APIENTRY *vlCreateShader_t)(unsigned int type);
+typedef void (APIENTRY *vlShaderSource_t)(unsigned int shader, int count, char const* const* src, int const* len);
+typedef void (APIENTRY *vlCompileShader_t)(unsigned int shader);
+typedef void (APIENTRY *vlGetShaderiv_t)(unsigned int shader, unsigned int pname, int* out);
+typedef void (APIENTRY *vlGetShaderInfoLog_t)(unsigned int shader, int max, int* len, char* log);
+typedef unsigned int (APIENTRY *vlCreateProgram_t)(void);
+typedef void (APIENTRY *vlAttachShader_t)(unsigned int program, unsigned int shader);
+typedef void (APIENTRY *vlLinkProgram_t)(unsigned int program);
+typedef void (APIENTRY *vlGetProgramiv_t)(unsigned int program, unsigned int pname, int* out);
+typedef void (APIENTRY *vlGetProgramInfoLog_t)(unsigned int program, int max, int* len, char* log);
+typedef void (APIENTRY *vlUseProgram_t)(unsigned int program);
+typedef int (APIENTRY *vlGetUniformLocation_t)(unsigned int program, char const* name);
+typedef void (APIENTRY *vlUniform1i_t)(int loc, int v);
+typedef void (APIENTRY *vlUniform1f_t)(int loc, float v);
+typedef void (APIENTRY *vlUniform3f_t)(int loc, float a, float b, float c);
+typedef void (APIENTRY *vlUniform4f_t)(int loc, float a, float b, float c, float d);
+typedef void (APIENTRY *vlUniformMatrix4fv_t)(int loc, int count, unsigned char transpose, float const* m);
+typedef void (APIENTRY *vlGenFramebuffers_t)(int n, unsigned int* ids);
+typedef void (APIENTRY *vlBindFramebuffer_t)(unsigned int target, unsigned int fbo);
+typedef void (APIENTRY *vlFramebufferTexture2D_t)(unsigned int target, unsigned int attachment,
+                                                   unsigned int textarget, unsigned int tex, int level);
+typedef unsigned int (APIENTRY *vlCheckFramebufferStatus_t)(unsigned int target);
+typedef void (APIENTRY *vlActiveTexture_t)(unsigned int unit);
+
+#define VL_FRAGMENT_SHADER      0x8B30
+#define VL_VERTEX_SHADER        0x8B31
+#define VL_COMPILE_STATUS       0x8B81
+#define VL_LINK_STATUS          0x8B82
+#define VL_FRAMEBUFFER          0x8D40
+#define VL_FRAMEBUFFER_BINDING  0x8CA6
+#define VL_DEPTH_ATTACHMENT     0x8D00
+#define VL_FRAMEBUFFER_COMPLETE 0x8CD5
+#define VL_TEXTURE0             0x84C0
+#define VL_DEPTH_COMPONENT24    0x81A6
+#define VL_TEXTURE_COMPARE_MODE 0x884C
+#define VL_TEXTURE_COMPARE_FUNC 0x884D
+#define VL_COMPARE_REF_TO_TEXTURE 0x884E
+#define VL_CLAMP_TO_BORDER      0x812D
+
+#define VL_SHADOW_SIZE  2048
+#define VL_SHADOW_UNIT  2       /* texture unit the shadow map lives on */
+
+static struct
+{
+    bool32 tried, ok;
+    vlCreateShader_t CreateShader;
+    vlShaderSource_t ShaderSource;
+    vlCompileShader_t CompileShader;
+    vlGetShaderiv_t GetShaderiv;
+    vlGetShaderInfoLog_t GetShaderInfoLog;
+    vlCreateProgram_t CreateProgram;
+    vlAttachShader_t AttachShader;
+    vlLinkProgram_t LinkProgram;
+    vlGetProgramiv_t GetProgramiv;
+    vlGetProgramInfoLog_t GetProgramInfoLog;
+    vlUseProgram_t UseProgram;
+    vlGetUniformLocation_t GetUniformLocation;
+    vlUniform1i_t Uniform1i;
+    vlUniform1f_t Uniform1f;
+    vlUniform3f_t Uniform3f;
+    vlUniform4f_t Uniform4f;
+    vlUniformMatrix4fv_t UniformMatrix4fv;
+    vlGenFramebuffers_t GenFramebuffers;
+    vlBindFramebuffer_t BindFramebuffer;
+    vlFramebufferTexture2D_t FramebufferTexture2D;
+    vlCheckFramebufferStatus_t CheckFramebufferStatus;
+    vlActiveTexture_t ActiveTexture;
+
+    unsigned int program;
+    int uTex, uUseTex, uReplace, uBase, uDir0, uDir1, uDiff0, uDiff1, uDock;
+    int uSpec, uFog, uShadowMap, uShadowOn, uShadowMat, uShadowTexel, uDebug;
+
+    bool32 inUse;                   /* program bound for the current object */
+
+    /* shadows */
+    bool32 shadowTried, shadowOk;
+    unsigned int shadowTex, shadowFbo;
+    real32 lightViewProj[16];       /* world -> light clip */
+    bool32 shadowReady;             /* map drawn this frame */
+    real32 shadowMat[16];           /* eye space -> shadow map, this eye */
+    bool32 shadowMatValid;
+} vl;
+
+/*----------------------------------------------------------------------------
+    Shaders. Everything happens in the object's own space, the space Shader.c
+    hands its light directions over in, so no normal matrix is needed.
+----------------------------------------------------------------------------*/
+static char const* const vlVertex =
+    "uniform mat4 shadowMat;\n"
+    "varying vec3 n; varying vec3 v; varying vec3 eye; varying vec4 sc; varying float fogz;\n"
+    "void main() {\n"
+    "  vec4 ev = gl_ModelViewMatrix * gl_Vertex;\n"
+    "  n = gl_Normal; v = gl_Vertex.xyz;\n"
+    "  eye = (gl_ModelViewMatrixInverse * vec4(0.0, 0.0, 0.0, 1.0)).xyz;\n"
+    "  sc = shadowMat * ev;\n"
+    "  fogz = abs(ev.z);\n"
+    "  gl_TexCoord[0] = gl_MultiTexCoord0;\n"
+    "  gl_Position = gl_ProjectionMatrix * ev;\n"
+    "}\n";
+
+static char const* const vlFragment =
+    "uniform sampler2D tex; uniform int useTex; uniform int replace;\n"
+    "uniform vec4 base; uniform vec3 dir0; uniform vec3 dir1; uniform vec3 diff0; uniform vec3 diff1;\n"
+    "uniform vec4 dock; uniform float spec; uniform int fogOn; uniform int debugShadow;\n"
+    "uniform sampler2DShadow shadowMap; uniform int shadowOn; uniform float shadowTexel;\n"
+    "varying vec3 n; varying vec3 v; varying vec3 eye; varying vec4 sc; varying float fogz;\n"
+    "float lit(float ndl) {\n"
+    "  if (shadowOn == 0) return 1.0;\n"
+    "  vec3 p = sc.xyz / sc.w;\n"
+    /* slope-scaled bias: surfaces the light grazes need more, or they
+       shadow themselves in stripes */
+    "  float c = clamp(ndl, 0.05, 1.0);\n"
+    "  p.z -= 0.00005 + 0.00025 * min(sqrt(1.0 - c * c) / c, 8.0);\n"
+    "  if (p.x <= 0.0 || p.x >= 1.0 || p.y <= 0.0 || p.y >= 1.0 || p.z >= 1.0) return 1.0;\n"
+    "  float d = shadowTexel;\n"
+    "  float s = shadow2D(shadowMap, p + vec3(-d, -d, 0.0)).r + shadow2D(shadowMap, p + vec3(d, -d, 0.0)).r\n"
+    "          + shadow2D(shadowMap, p + vec3(-d,  d, 0.0)).r + shadow2D(shadowMap, p + vec3(d,  d, 0.0)).r;\n"
+    "  return 0.25 * s;\n"
+    "}\n"
+    "void main() {\n"
+    "  vec4 t = (useTex != 0) ? texture2D(tex, gl_TexCoord[0].st) : vec4(1.0);\n"
+    "  vec4 o;\n"
+    "  if (useTex != 0 && replace != 0) {\n"
+    "    o = t;\n"
+    "  } else {\n"
+    "    vec3 N = normalize(n);\n"
+    "    float n0 = dot(N, dir0);\n"
+    "    float sh = (n0 > 0.0) ? lit(n0) : 1.0;\n"
+    "    vec3 c = base.rgb + sh * max(n0, 0.0) * diff0 + max(dot(N, dir1), 0.0) * diff1;\n"
+    "    if (dock.a != 0.0) { c = c * min(1.1 - dock.a, 1.0) + dock.a * dock.rgb; }\n"
+    "    c = min(c, vec3(1.0));\n"
+    "    o = t * vec4(c, base.a);\n"
+    "    if (n0 > 0.0 && spec > 0.0) {\n"
+    "      vec3 H = normalize(dir0 + normalize(eye - v));\n"
+    "      o.rgb += sh * spec * pow(max(dot(N, H), 0.0), 24.0) * diff0;\n"
+    "    }\n"
+    "  }\n"
+    "  if (debugShadow != 0 && useTex + replace < 2) { vec3 N = normalize(n); float d0 = dot(N, dir0); if (d0 > 0.0) o.rgb = mix(vec3(0.0, 0.3, 1.0), vec3(1.0, 1.0, 0.0), lit(d0)); }\n"
+    "  if (fogOn != 0) {\n"
+    "    float f = clamp((gl_Fog.end - fogz) * gl_Fog.scale, 0.0, 1.0);\n"
+    "    o.rgb = mix(gl_Fog.color.rgb, o.rgb, f);\n"
+    "  }\n"
+    "  gl_FragColor = o;\n"
+    "}\n";
+
+static unsigned int vlCompile(unsigned int type, char const* text)
+{
+    unsigned int shader = vl.CreateShader(type);
+    int status = 0;
+
+    vl.ShaderSource(shader, 1, &text, NULL);
+    vl.CompileShader(shader);
+    vl.GetShaderiv(shader, VL_COMPILE_STATUS, &status);
+    if (!status)
+    {
+        char log[1024];
+
+        log[0] = 0;
+        vl.GetShaderInfoLog(shader, sizeof(log), NULL, log);
+        SDL_Log("VR: hull lighting shader failed to compile: %s", log);
+        return 0;
+    }
+    return shader;
+}
+
+#define VL_LOAD(name) (vl.name = (vl##name##_t)SDL_GL_GetProcAddress("gl" #name)) != NULL
+
+static bool32 vlInit(void)
+{
+    unsigned int vs, fs;
+    int status = 0;
+
+    if (vl.tried)
+    {
+        return vl.ok;
+    }
+    vl.tried = TRUE;
+    if (!(VL_LOAD(CreateShader) && VL_LOAD(ShaderSource) && VL_LOAD(CompileShader)
+          && VL_LOAD(GetShaderiv) && VL_LOAD(GetShaderInfoLog) && VL_LOAD(CreateProgram)
+          && VL_LOAD(AttachShader) && VL_LOAD(LinkProgram) && VL_LOAD(GetProgramiv)
+          && VL_LOAD(GetProgramInfoLog) && VL_LOAD(UseProgram) && VL_LOAD(GetUniformLocation)
+          && VL_LOAD(Uniform1i) && VL_LOAD(Uniform1f) && VL_LOAD(Uniform3f) && VL_LOAD(Uniform4f)
+          && VL_LOAD(UniformMatrix4fv) && VL_LOAD(GenFramebuffers) && VL_LOAD(BindFramebuffer)
+          && VL_LOAD(FramebufferTexture2D) && VL_LOAD(CheckFramebufferStatus)
+          && VL_LOAD(ActiveTexture)))
+    {
+        SDL_Log("VR: smooth lighting off - the GL driver lacks shaders");
+        return FALSE;
+    }
+    vs = vlCompile(VL_VERTEX_SHADER, vlVertex);
+    fs = vlCompile(VL_FRAGMENT_SHADER, vlFragment);
+    if (vs == 0 || fs == 0)
+    {
+        return FALSE;
+    }
+    vl.program = vl.CreateProgram();
+    vl.AttachShader(vl.program, vs);
+    vl.AttachShader(vl.program, fs);
+    vl.LinkProgram(vl.program);
+    vl.GetProgramiv(vl.program, VL_LINK_STATUS, &status);
+    if (!status)
+    {
+        char log[1024];
+
+        log[0] = 0;
+        vl.GetProgramInfoLog(vl.program, sizeof(log), NULL, log);
+        SDL_Log("VR: hull lighting shader failed to link: %s", log);
+        return FALSE;
+    }
+    vl.uTex = vl.GetUniformLocation(vl.program, "tex");
+    vl.uUseTex = vl.GetUniformLocation(vl.program, "useTex");
+    vl.uReplace = vl.GetUniformLocation(vl.program, "replace");
+    vl.uBase = vl.GetUniformLocation(vl.program, "base");
+    vl.uDir0 = vl.GetUniformLocation(vl.program, "dir0");
+    vl.uDir1 = vl.GetUniformLocation(vl.program, "dir1");
+    vl.uDiff0 = vl.GetUniformLocation(vl.program, "diff0");
+    vl.uDiff1 = vl.GetUniformLocation(vl.program, "diff1");
+    vl.uDock = vl.GetUniformLocation(vl.program, "dock");
+    vl.uSpec = vl.GetUniformLocation(vl.program, "spec");
+    vl.uFog = vl.GetUniformLocation(vl.program, "fogOn");
+    vl.uShadowMap = vl.GetUniformLocation(vl.program, "shadowMap");
+    vl.uShadowOn = vl.GetUniformLocation(vl.program, "shadowOn");
+    vl.uShadowMat = vl.GetUniformLocation(vl.program, "shadowMat");
+    vl.uShadowTexel = vl.GetUniformLocation(vl.program, "shadowTexel");
+    vl.uDebug = vl.GetUniformLocation(vl.program, "debugShadow");
+    vl.ok = TRUE;
+    SDL_Log("VR: smooth hull lighting ready");
+    return TRUE;
+}
+
+/*----------------------------------------------------------------------------
+    Small column-major matrix helpers (GL layout)
+----------------------------------------------------------------------------*/
+static void vlMul(real32 out[16], real32 const a[16], real32 const b[16])
+{
+    real32 r[16];
+    sdword i, j, k;
+
+    for (i = 0; i < 4; i++)
+    {
+        for (j = 0; j < 4; j++)
+        {
+            real32 s = 0.0f;
+
+            for (k = 0; k < 4; k++)
+            {
+                s += a[k * 4 + j] * b[i * 4 + k];
+            }
+            r[i * 4 + j] = s;
+        }
+    }
+    memcpy(out, r, sizeof(r));
+}
+
+/* inverse of an affine matrix (last row 0 0 0 1) */
+static bool32 vlInvertAffine(real32 out[16], real32 const m[16])
+{
+    real32 a = m[0], b = m[4], c = m[8];
+    real32 d = m[1], e = m[5], f = m[9];
+    real32 g = m[2], h = m[6], i = m[10];
+    real32 A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+    real32 det = a * A + b * B + c * C;
+    real32 r[16];
+
+    if (fabsf(det) < 1e-12f)
+    {
+        return FALSE;
+    }
+    det = 1.0f / det;
+    r[0] = A * det;               r[4] = -(b * i - c * h) * det;   r[8] = (b * f - c * e) * det;
+    r[1] = B * det;               r[5] = (a * i - c * g) * det;    r[9] = -(a * f - c * d) * det;
+    r[2] = C * det;               r[6] = -(a * h - b * g) * det;   r[10] = (a * e - b * d) * det;
+    r[3] = 0.0f; r[7] = 0.0f; r[11] = 0.0f; r[15] = 1.0f;
+    r[12] = -(r[0] * m[12] + r[4] * m[13] + r[8] * m[14]);
+    r[13] = -(r[1] * m[12] + r[5] * m[13] + r[9] * m[14]);
+    r[14] = -(r[2] * m[12] + r[6] * m[13] + r[10] * m[14]);
+    memcpy(out, r, sizeof(r));
+    return TRUE;
+}
+
+/*-----------------------------------------------------------------------------
+    Name        : vrLitBegin / vrLitMaterial / vrLitEnd
+    Description : Bracket the drawing of one lit mesh object (Mesh.c,
+                  meshObjectRenderLit). vrLitBegin returns FALSE when the
+                  classic per-vertex path should be used instead; then the
+                  other two must not be called.
+----------------------------------------------------------------------------*/
+bool32 vrLitBegin(void)
+{
+    sdword mode = vrEyeLightingMode();
+
+    vl.inUse = FALSE;
+    if (mode <= 0 || !vlInit())
+    {
+        return FALSE;
+    }
+    vl.UseProgram(vl.program);
+    vl.Uniform1i(vl.uTex, 0);
+    vl.Uniform1i(vl.uShadowMap, VL_SHADOW_UNIT);
+    if (mode >= 2 && vl.shadowReady && vl.shadowMatValid)
+    {
+        vl.ActiveTexture(VL_TEXTURE0 + VL_SHADOW_UNIT);
+        glBindTexture(GL_TEXTURE_2D, vl.shadowTex);
+        vl.ActiveTexture(VL_TEXTURE0);
+        vl.UniformMatrix4fv(vl.uShadowMat, 1, 0, vl.shadowMat);
+        vl.Uniform1i(vl.uShadowOn, 1);
+        vl.Uniform1f(vl.uShadowTexel, 0.75f / (real32)VL_SHADOW_SIZE);
+    }
+    else
+    {
+        vl.Uniform1i(vl.uShadowOn, 0);
+    }
+    vl.Uniform1f(vl.uSpec, 0.22f);
+    /* test aid: HW_VR_TEST_SHADOWS=1 paints lit faces yellow, shadowed blue */
+    {
+        static int debug = -1;
+
+        if (debug < 0)
+        {
+            debug = getenv("HW_VR_TEST_SHADOWS") != NULL ? 1 : 0;
+        }
+        vl.Uniform1i(vl.uDebug, debug);
+    }
+    vl.inUse = TRUE;
+    vrLitMaterial();
+    return TRUE;
+}
+
+void vrLitMaterial(void)
+{
+    real32 base[4], dirs[2][3], diff[2][3], dock[4];
+
+    if (!vl.inUse)
+    {
+        return;
+    }
+    shPixelLighting(base, dirs, diff, dock);
+    vl.Uniform4f(vl.uBase, base[0], base[1], base[2], base[3]);
+    vl.Uniform3f(vl.uDir0, dirs[0][0], dirs[0][1], dirs[0][2]);
+    vl.Uniform3f(vl.uDir1, dirs[1][0], dirs[1][1], dirs[1][2]);
+    vl.Uniform3f(vl.uDiff0, diff[0][0], diff[0][1], diff[0][2]);
+    vl.Uniform3f(vl.uDiff1, diff[1][0], diff[1][1], diff[1][2]);
+    vl.Uniform4f(vl.uDock, dock[0], dock[1], dock[2], dock[3]);
+    vl.Uniform1i(vl.uUseTex, glIsEnabled(GL_TEXTURE_2D) ? 1 : 0);
+    vl.Uniform1i(vl.uReplace, rndTextureEnviron == RTE_Replace ? 1 : 0);
+    vl.Uniform1i(vl.uFog, glIsEnabled(GL_FOG) ? 1 : 0);
+}
+
+void vrLitEnd(void)
+{
+    if (vl.inUse)
+    {
+        vl.UseProgram(0);
+        vl.inUse = FALSE;
+    }
+}
+
+/*-----------------------------------------------------------------------------
+    Name        : vrLitShipMatrix
+    Description : Called with each ship's world matrix just after it is
+                  multiplied onto the modelview, so the eye's view can be
+                  recovered (view = modelview * world^-1) and the shadow
+                  lookup matrix built for this eye.
+----------------------------------------------------------------------------*/
+void vrLitShipMatrix(real32 const* world)
+{
+    real32 mv[16], invMv[16], invView[16], m[16];
+    static real32 const bias[16] = {0.5f, 0, 0, 0,  0, 0.5f, 0, 0,  0, 0, 0.5f, 0,  0.5f, 0.5f, 0.5f, 1.0f};
+
+    if (!vl.shadowReady || vrEyeLightingMode() < 2)
+    {
+        return;
+    }
+    glGetFloatv(GL_MODELVIEW_MATRIX, mv);
+    if (!vlInvertAffine(invMv, mv))
+    {
+        return;
+    }
+    vlMul(invView, world, invMv);                    /* world * mv^-1 = view^-1 */
+    vlMul(m, vl.lightViewProj, invView);
+    vlMul(vl.shadowMat, bias, m);
+    vl.shadowMatValid = TRUE;
+}
+
+/* the start of each eye: the shadow matrix must be rebuilt for it */
+void vrLitEyeBegin(void)
+{
+    vl.shadowMatValid = FALSE;
+}
+
+/*-----------------------------------------------------------------------------
+    Name        : vrShadowRender
+    Description : Draw the ships near the view into the shadow map, from the
+                  main light. Once per frame, before the eyes.
+    Inputs      : center - world point the view is looking at
+                  radius - how far around it shadows are wanted
+----------------------------------------------------------------------------*/
+void vrShadowRender(real32 const center[3], real32 radius)
+{
+    real32 L[3], len, up[3], x[3], y[3], z[3];
+    real32 view[16], proj[16];
+    real32 texel, cx, cy;
+    GLint oldFbo = 0, viewport[4];
+    sdword k;
+
+    vl.shadowReady = FALSE;
+    if (!vlInit())
+    {
+        return;
+    }
+    if (!vl.shadowTried)
+    {
+        unsigned int status;
+
+        vl.shadowTried = TRUE;
+        glGenTextures(1, (GLuint*)&vl.shadowTex);
+        glBindTexture(GL_TEXTURE_2D, vl.shadowTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, VL_DEPTH_COMPONENT24, VL_SHADOW_SIZE, VL_SHADOW_SIZE, 0,
+                     GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, VL_TEXTURE_COMPARE_MODE, VL_COMPARE_REF_TO_TEXTURE);
+        glTexParameteri(GL_TEXTURE_2D, VL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glGetIntegerv(VL_FRAMEBUFFER_BINDING, &oldFbo);
+        vl.GenFramebuffers(1, &vl.shadowFbo);
+        vl.BindFramebuffer(VL_FRAMEBUFFER, vl.shadowFbo);
+        vl.FramebufferTexture2D(VL_FRAMEBUFFER, VL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, vl.shadowTex, 0);
+        glDrawBuffer(GL_NONE);
+        glReadBuffer(GL_NONE);
+        status = vl.CheckFramebufferStatus(VL_FRAMEBUFFER);
+        vl.BindFramebuffer(VL_FRAMEBUFFER, (unsigned int)oldFbo);
+        if (status != VL_FRAMEBUFFER_COMPLETE)
+        {
+            SDL_Log("VR: shadows off - depth buffer incomplete (0x%x)", status);
+            return;
+        }
+        vl.shadowOk = TRUE;
+        SDL_Log("VR: ship shadows ready (%dx%d)", VL_SHADOW_SIZE, VL_SHADOW_SIZE);
+    }
+    if (!vl.shadowOk || radius <= 0.0f)
+    {
+        return;
+    }
+
+    /* light space: z along the light's travel, looking from the light */
+    shWorldLightDirection(L);
+    len = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
+    if (len < 1e-5f)
+    {
+        return;
+    }
+    for (k = 0; k < 3; k++)
+    {
+        z[k] = L[k] / len;                  /* toward the light = the camera's back */
+    }
+    up[0] = 0.0f; up[1] = 0.0f; up[2] = 1.0f;
+    if (fabsf(z[2]) > 0.9f)
+    {
+        up[0] = 1.0f; up[2] = 0.0f;
+    }
+    x[0] = up[1] * z[2] - up[2] * z[1];
+    x[1] = up[2] * z[0] - up[0] * z[2];
+    x[2] = up[0] * z[1] - up[1] * z[0];
+    len = sqrtf(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+    for (k = 0; k < 3; k++) x[k] /= len;
+    y[0] = z[1] * x[2] - z[2] * x[1];
+    y[1] = z[2] * x[0] - z[0] * x[2];
+    y[2] = z[0] * x[1] - z[1] * x[0];
+
+    /* snap the centre to whole shadow texels so the edges don't crawl as
+       the view glides */
+    texel = 2.0f * radius / (real32)VL_SHADOW_SIZE;
+    cx = floorf((x[0] * center[0] + x[1] * center[1] + x[2] * center[2]) / texel) * texel;
+    cy = floorf((y[0] * center[0] + y[1] * center[1] + y[2] * center[2]) / texel) * texel;
+
+    memset(view, 0, sizeof(view));
+    view[0] = x[0]; view[4] = x[1]; view[8] = x[2];
+    view[1] = y[0]; view[5] = y[1]; view[9] = y[2];
+    view[2] = z[0]; view[6] = z[1]; view[10] = z[2];
+    view[12] = -cx;
+    view[13] = -cy;
+    view[14] = -(z[0] * center[0] + z[1] * center[1] + z[2] * center[2]) - 3.0f * radius;
+    view[15] = 1.0f;
+
+    /* orthographic: +-radius across, depth 0..6 radius in front */
+    memset(proj, 0, sizeof(proj));
+    proj[0] = 1.0f / radius;
+    proj[5] = 1.0f / radius;
+    proj[10] = -2.0f / (6.0f * radius);
+    proj[14] = -1.0f;
+    proj[15] = 1.0f;
+    vlMul(vl.lightViewProj, proj, view);
+
+    glGetIntegerv(VL_FRAMEBUFFER_BINDING, &oldFbo);
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_POLYGON_BIT
+                 | GL_SCISSOR_BIT | GL_TEXTURE_BIT | GL_LIGHTING_BIT);
+    vl.BindFramebuffer(VL_FRAMEBUFFER, vl.shadowFbo);
+    glViewport(0, 0, VL_SHADOW_SIZE, VL_SHADOW_SIZE);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_FOG);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(2.0f, 4.0f);
+    glClear(GL_DEPTH_BUFFER_BIT);
+
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadMatrixf(proj);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    rndShadowCasters(view, center, radius * 1.5f);
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+
+    glPopAttrib();
+    vl.BindFramebuffer(VL_FRAMEBUFFER, (unsigned int)oldFbo);
+    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+    vl.shadowReady = TRUE;
+}
+
+/* no shadows this frame (cinema, sensors, setting off) */
+void vrShadowSkip(void)
+{
+    vl.shadowReady = FALSE;
+}
+
+#endif /* HW_ENABLE_VR && !HW_VR_GL4ES */

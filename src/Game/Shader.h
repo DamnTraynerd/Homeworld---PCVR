@@ -39,6 +39,8 @@ void shSpecularColour(sdword specInd, sdword side, vector* vobj, vector* norm,
 void shColour(sdword side, vector* norm, ubyte* color, real32* minv);
 void shColourSet(sdword side, vector* norm, real32* minv);
 void shColourSet0(vector* norm);
+sdword shPixelLighting(real32 base[4], real32 dirs[2][3], real32 diffuse[2][3], real32 dock[4]);
+void shWorldLightDirection(real32 out[3]);
 void shInvertMatrix(real32* out, real32 const* m);
 void shSetExponent(sdword index, real32 exponent);
 void shSetLightPosition(sdword index, real32* position, real32* m);

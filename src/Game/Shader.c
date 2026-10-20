@@ -1152,3 +1152,51 @@ void shPopLightMatrix(void)
 	shUpdateLightsFromMatrix(&shLightMatStack[shLightMatStackPos]);
 }
 
+
+/*-----------------------------------------------------------------------------
+    Name        : shPixelLighting
+    Description : PC VR 0.25: the lighting terms shColourSet0 combines per
+                  vertex, handed to a per-pixel shader instead. Directions are
+                  in the current object's space, exactly as shColourSet0 uses
+                  them, so both paths light a hull the same way.
+    Outputs     : base - ambient colour (rgb) and alpha
+                  dirs, diffuse - per light: unit direction toward the light,
+                                  and its diffuse colour times the material's
+                  dock - dock-light colour (rgb) and strength
+    Return      : number of lights (0..2)
+----------------------------------------------------------------------------*/
+sdword shPixelLighting(real32 base[4], real32 dirs[2][3], real32 diffuse[2][3], real32 dock[4])
+{
+    sdword l, n = (sdword)lightNumLights;
+
+    if (n > 2)
+    {
+        n = 2;
+    }
+    base[0] = shBaseColor[0];
+    base[1] = shBaseColor[1];
+    base[2] = shBaseColor[2];
+    base[3] = shBaseAlpha;
+    for (l = 0; l < 2; l++)
+    {
+        dirs[l][0] = shLight[l].inverseworldposition[0];
+        dirs[l][1] = shLight[l].inverseworldposition[1];
+        dirs[l][2] = shLight[l].inverseworldposition[2];
+        diffuse[l][0] = (l < n) ? shLight[l].matdiffuse[0] : 0.0f;
+        diffuse[l][1] = (l < n) ? shLight[l].matdiffuse[1] : 0.0f;
+        diffuse[l][2] = (l < n) ? shLight[l].matdiffuse[2] : 0.0f;
+    }
+    dock[0] = shDockScalarRed;
+    dock[1] = shDockScalarGreen;
+    dock[2] = shDockScalarBlue;
+    dock[3] = shDockFactor;
+    return n;
+}
+
+/* PC VR 0.25: the main light's direction in world space (toward the light) */
+void shWorldLightDirection(real32 out[3])
+{
+    out[0] = shLight[0].worldposition[0];
+    out[1] = shLight[0].worldposition[1];
+    out[2] = shLight[0].worldposition[2];
+}

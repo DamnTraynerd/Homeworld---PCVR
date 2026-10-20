@@ -3731,7 +3731,8 @@ static void vrShipListLayout(vrcard const* card, bool32 draw)   /* Ships tab */
 #define VR_SET_FPS         11
 #define VR_SET_HANDED      12
 #define VR_SET_BLOOM       13   /* PC VR 0.25 */
-#define VR_SET_COUNT       14
+#define VR_SET_LIGHTING    14   /* PC VR 0.26 */
+#define VR_SET_COUNT       15
 
 typedef struct {
     char const* key;            /* in vrsettings.cfg */
@@ -3756,6 +3757,7 @@ static vrsettingdef const vrSettingDefs[VR_SET_COUNT] = {
     { "framerate",   "Frame rate",   2, 0, { "Hidden", "Shown" } },
     { "main_hand",   "Main hand",    2, 0, { "Right", "Left" } },
     { "bloom",       "Glow (bloom)", 3, 1, { "Off", "Low", "High" } },
+    { "lighting",    "Hull lighting", 3, 2, { "Classic", "Smooth", "Shadows" } },
 };
 
 static sdword vrSettings[VR_SET_COUNT];
@@ -3945,23 +3947,23 @@ static void vrSettingsTabLayout(vrcard const* card, bool32 draw)
 
     for (i = 0; i < VR_SET_COUNT; i++)
     {
-        sdword y = VR_LIST_TOP + 2 + i * 25;     /* PC VR 0.25: 14 rows */
+        sdword y = VR_LIST_TOP + 2 + i * 23;     /* PC VR 0.26: 15 rows */
 
         if (draw)
         {
-            fontPrint(12, y + 5, colRGB(210, 225, 235), (char*)vrSettingDefs[i].label);
+            fontPrint(12, y + 4, colRGB(210, 225, 235), (char*)vrSettingDefs[i].label);
             fontPrint(240 - fontWidth((char*)vrSettingDefs[i].names[vrSettings[i]]) / 2,
-                      y + 5, colRGB(255, 205, 110),
+                      y + 4, colRGB(255, 205, 110),
                       (char*)vrSettingDefs[i].names[vrSettings[i]]);
         }
-        vrListAdd(VR_LI_SETTING_DOWN, 150, y, 180, y + 22, i, NULL);
-        vrListButton(150, y, 180, y + 22, "<", vr.listHover == vrListItemCount - 1, draw);
-        vrListAdd(VR_LI_SETTING_UP, 300, y, 330, y + 22, i, NULL);
-        vrListButton(300, y, 330, y + 22, ">", vr.listHover == vrListItemCount - 1, draw);
+        vrListAdd(VR_LI_SETTING_DOWN, 150, y, 180, y + 20, i, NULL);
+        vrListButton(150, y, 180, y + 20, "<", vr.listHover == vrListItemCount - 1, draw);
+        vrListAdd(VR_LI_SETTING_UP, 300, y, 330, y + 20, i, NULL);
+        vrListButton(300, y, 330, y + 20, ">", vr.listHover == vrListItemCount - 1, draw);
     }
     if (draw)
     {
-        fontPrint(12, VR_LIST_TOP + 4 + VR_SET_COUNT * 25, colRGB(150, 165, 180),
+        fontPrint(12, VR_LIST_TOP + 3 + VR_SET_COUNT * 23, colRGB(150, 165, 180),
                   "Saved automatically.");
     }
 }
@@ -6883,6 +6885,17 @@ real32 vrEyePixelsPerDegree(void)
    (weapon tracers, bullets) are in pixels picked for a ~10 pixels-per-degree
    monitor; a headset eye has about twice that, so a 1-pixel tracer becomes
    a hair-thin line that shimmers. */
+/* PC VR 0.26: the hull lighting wanted in the eye pass in progress - 0
+   classic (or not in an eye pass), 1 smooth, 2 smooth with shadows */
+sdword vrEyeLightingMode(void)
+{
+    if (!vr.eyeActive || smSensorsActive)
+    {
+        return 0;
+    }
+    return vrSettings[VR_SET_LIGHTING];
+}
+
 /* PC VR 0.25: called by the renderer once the backdrop is drawn, so bloom
    can tell the battle from the sky */
 void vrEyeBackgroundDone(void)
@@ -8097,6 +8110,28 @@ static bool32 vrRenderEyes(XrTime displayTime)
                 (int)savedModelDepth, (int)savedProjectionDepth);
     }
 
+#ifndef HW_VR_GL4ES
+    /* PC VR 0.26: one shadow map per frame, shared by both eyes, from the
+       ships around what the view is looking at */
+    if (vrSettings[VR_SET_LIGHTING] >= 2 && gameIsRunning && mrCamera != NULL
+        && !smSensorsActive && !vrCinemaActive())
+    {
+        real32 const center[3] = {mrCamera->lookatpoint.x, mrCamera->lookatpoint.y,
+                                  mrCamera->lookatpoint.z};
+        real32 dx = mrCamera->eyeposition.x - center[0];
+        real32 dy = mrCamera->eyeposition.y - center[1];
+        real32 dz = mrCamera->eyeposition.z - center[2];
+        real32 radius = sqrtf(dx * dx + dy * dy + dz * dz) * 1.5f;
+
+        radius = radius < 1500.0f ? 1500.0f : (radius > 40000.0f ? 40000.0f : radius);
+        vrShadowRender(center, radius);
+    }
+    else
+    {
+        vrShadowSkip();
+    }
+#endif
+
     for (eye = 0; eye < VR_EYE_COUNT; eye++)
     {
         XrSwapchainImageAcquireInfo acquireInfo;
@@ -8170,6 +8205,9 @@ static bool32 vrRenderEyes(XrTime displayTime)
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         vr.eyeActive = TRUE;
+#ifndef HW_VR_GL4ES
+        vrLitEyeBegin();
+#endif
         rndMainViewRenderFunction(mrCamera);
 #ifndef HW_VR_GL4ES
         /* PC VR 0.25: glow around the bright parts of the battle - before

@@ -141,6 +141,7 @@ sdword rndTextureEnable(sdword bEnable);
 void rndBillboardEnable(vector *centre);
 void rndBillboardDisable(void);
 udword rndTextureEnvironment(udword mode);
+void rndShadowCasters(real32 const* lightView, real32 const* center, real32 radius);
 sdword rndNormalizeEnable(sdword bEnable);
 sdword rndAdditiveBlends(sdword bAdditive);
 sdword rndMaterialfv(sdword face, sdword pname, real32* params);

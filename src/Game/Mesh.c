@@ -38,6 +38,9 @@
 #include "CRC32.h"
 #include "Hash.h"
 #include "prim3d.h"
+#ifdef HW_ENABLE_VR
+#include "vr.h"
+#endif
 
 #ifdef _MSC_VER
 #define strcasecmp _stricmp
@@ -47,9 +50,16 @@
 #define VERTEXLIST clipVertexList
 
 #define meshColour(NORMAL) shColourSet0((vector*)NORMAL);
+/* PC VR 0.26: the per-pixel shader takes the normal; classic takes a colour */
+#define meshLitNormal(NORMAL, PERPIXEL) \
+    if (PERPIXEL) { glNormal3f((NORMAL)->x, (NORMAL)->y, (NORMAL)->z); } else { meshColour(NORMAL) }
 
 #define MESH_OBJECT_RENDER(O, M, C)\
-    if (g_SpecHack)\
+    if (meshDepthOnly)\
+    {\
+        meshObjectRenderDepth(O);\
+    }\
+    else if (g_SpecHack)\
     {\
         meshSpecObjectRender(O, M, C);\
     }\
@@ -73,6 +83,8 @@ sdword visibleWhich = 0;
 sdword visibleSegment = 0;
 real32 visibleUV[3][2];
 bool32 g_SpecificPoly = FALSE;
+bool32 meshDepthOnly = FALSE;           /* PC VR 0.26: shadow pass, geometry only */
+static void meshObjectRenderDepth(polygonobject *object);
 
 void meshSpecObjectRender(polygonobject *object, materialentry *materials, sdword iColorScheme);
 
@@ -2049,6 +2061,26 @@ void meshObjectRender(polygonobject *object, materialentry *materials, sdword iC
 }
 
 
+/*-----------------------------------------------------------------------------
+    Name        : meshObjectRenderDepth
+    Description : PC VR 0.26: the triangles alone, for the shadow depth map
+----------------------------------------------------------------------------*/
+static void meshObjectRenderDepth(polygonobject *object)
+{
+    sdword iPoly;
+    vertexentry *vertexList = object->pVertexList;
+    polyentry *polygon = object->pPolygonList;
+
+    glBegin(GL_TRIANGLES);
+    for (iPoly = 0; iPoly < object->nPolygons; iPoly++, polygon++)
+    {
+        glVertex3fv((GLfloat*)&vertexList[polygon->iV0].x);
+        glVertex3fv((GLfloat*)&vertexList[polygon->iV1].x);
+        glVertex3fv((GLfloat*)&vertexList[polygon->iV2].x);
+    }
+    glEnd();
+}
+
 void meshEnableVertexArrays(void* vlist, sdword first, sdword count)
 {
     glVertexPointer(3, GL_FLOAT, 4*sizeof(GLfloat), vlist);
@@ -2101,10 +2133,14 @@ void meshObjectRenderLit(polygonobject *object, materialentry *materials, sdword
     normalentry *normal, *normalList;
     sdword currentMaterial = -1;
     GLenum mode = GL_SMOOTH;
+    bool32 perPixel = FALSE;                /* PC VR 0.26: lit per pixel in the headset */
 
     glShadeModel(mode);
 
     rndLightingEnable(FALSE);
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+    perPixel = vrLitBegin();
+#endif
 
     vertexList = object->pVertexList;                       //get base of vertex list
 
@@ -2129,6 +2165,12 @@ void meshObjectRenderLit(polygonobject *object, materialentry *materials, sdword
             glEnd();                                        //end current polygon run
             currentMaterial = polygon->iMaterial;           //remember current material
             meshCurrentMaterial(&materials[currentMaterial], iColorScheme);//set new material
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+            if (perPixel)
+            {
+                vrLitMaterial();
+            }
+#endif
             if (bFade)
             {
                 glEnable(GL_BLEND);
@@ -2145,7 +2187,7 @@ void meshObjectRenderLit(polygonobject *object, materialentry *materials, sdword
             case MPM_Flat:
                 dbgAssertOrIgnore(polygon->iFaceNormal != UWORD_Max);
                 normal = &normalList[polygon->iFaceNormal];
-                meshColour(normal); //shader
+                meshLitNormal(normal, perPixel);
 
                 glArrayElement(polygon->iV0);
                 glArrayElement(polygon->iV1);
@@ -2157,7 +2199,7 @@ void meshObjectRenderLit(polygonobject *object, materialentry *materials, sdword
             case MPM_Texture:
                 dbgAssertOrIgnore(polygon->iFaceNormal != UWORD_Max);
                 normal = &normalList[polygon->iFaceNormal];
-                meshColour(normal); //shader
+                meshLitNormal(normal, perPixel);
 
                 glTexCoord2f(polygon->s0, polygon->t0);
                 glArrayElement(polygon->iV0);
@@ -2175,17 +2217,17 @@ void meshObjectRenderLit(polygonobject *object, materialentry *materials, sdword
             case MPM_Smooth:
                 dbgAssertOrIgnore(vertexList[polygon->iV0].iVertexNormal != UWORD_Max);
                 normal = &normalList[vertexList[polygon->iV0].iVertexNormal];
-                meshColour(normal); //shader
+                meshLitNormal(normal, perPixel);
                 glArrayElement(polygon->iV0);
 
                 dbgAssertOrIgnore(vertexList[polygon->iV1].iVertexNormal != UWORD_Max);
                 normal = &normalList[vertexList[polygon->iV1].iVertexNormal];
-                meshColour(normal); //shader
+                meshLitNormal(normal, perPixel);
                 glArrayElement(polygon->iV1);
 
                 dbgAssertOrIgnore(vertexList[polygon->iV2].iVertexNormal != UWORD_Max);
                 normal = &normalList[vertexList[polygon->iV2].iVertexNormal];
-                meshColour(normal); //shader
+                meshLitNormal(normal, perPixel);
                 glArrayElement(polygon->iV2);
 #if RND_POLY_STATS
                 rndNumberPolys++;
@@ -2195,19 +2237,19 @@ void meshObjectRenderLit(polygonobject *object, materialentry *materials, sdword
             case MPM_SmoothTexture:
                 dbgAssertOrIgnore(vertexList[polygon->iV0].iVertexNormal != UWORD_Max);
                 normal = &normalList[vertexList[polygon->iV0].iVertexNormal];
-                meshColour(normal); //shader
+                meshLitNormal(normal, perPixel);
                 glTexCoord2f(polygon->s0, polygon->t0);
                 glArrayElement(polygon->iV0);
 
                 dbgAssertOrIgnore(vertexList[polygon->iV1].iVertexNormal != UWORD_Max);
                 normal = &normalList[vertexList[polygon->iV1].iVertexNormal];
-                meshColour(normal); //shader
+                meshLitNormal(normal, perPixel);
                 glTexCoord2f(polygon->s1, polygon->t1);
                 glArrayElement(polygon->iV1);
 
                 dbgAssertOrIgnore(vertexList[polygon->iV2].iVertexNormal != UWORD_Max);
                 normal = &normalList[vertexList[polygon->iV2].iVertexNormal];
-                meshColour(normal); //shader
+                meshLitNormal(normal, perPixel);
                 glTexCoord2f(polygon->s2, polygon->t2);
                 glArrayElement(polygon->iV2);
 #if MESH_SURFACE_NAME_DEBUG
@@ -2235,6 +2277,12 @@ void meshObjectRenderLit(polygonobject *object, materialentry *materials, sdword
     glEnd();                                            //done drawing these triangles
 
     meshDisableVertexArrays();
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+    if (perPixel)
+    {
+        vrLitEnd();
+    }
+#endif
 
     glShadeModel(GL_SMOOTH);
     if (!usingShader) glLightModelf(GL_LIGHT_MODEL_TWO_SIDE, GL_FALSE);

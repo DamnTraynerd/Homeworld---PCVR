@@ -23,6 +23,7 @@ src_sdl = files('avi.c',
                 'vr.c',
                 'vrbloom.c',
                 'vrkeys.c',
+                'vrlit.c',
                 'vrworld.c')
 
 src_sdl += files('fqcodec.c',

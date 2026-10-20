@@ -332,6 +332,7 @@ extern sdword meshTotalMaterials;
 extern sdword meshMaterialChanges;
 extern char meshMaterialStatsString[100];
 extern bool32 usingShader;
+extern bool32 meshDepthOnly;
 #endif //MESH_MATERIAL_STATS
 
 #if MESH_MORPH_DEBUG
