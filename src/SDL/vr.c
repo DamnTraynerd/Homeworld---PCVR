@@ -112,27 +112,13 @@
 #define VR_CARD_SHIPS      VR_CARD_TABLET
 #define VR_CARD_KEYS_L     1    /* PC VR 0.13: button map beside each controller */
 #define VR_CARD_KEYS_R     2
-#define VR_CARD_WHEEL      3    /* last, so it composites over the tablet */
-#define VR_CARD_COUNT      4
+#define VR_CARD_COUNT      3
 #define VR_KEYS_WIN_W      340
 #define VR_KEYS_WIN_H      200
 #define VR_KEYS_WIDTH      0.17f
 #define VR_MOVE_TAP_NS     400000000LL /* A shorter than this latches the move */
 #define VR_TABLET_FAINT    0.45f /* tablet opacity when not in use (PC VR 0.13) */
 
-/* Command wheel. Fixed slots, always the same count, never reordered and
-   never hidden when unavailable - direction is what makes a radial memorable,
-   and shifting wedges to hide inapplicable entries destroys that exactly when
-   the player is under pressure. Unavailable entries draw dim and keep their
-   place. */
-#define VR_WHEEL_SLOTS       8
-#define VR_WHEEL_WIN_W       300    /* layout size, logical UI pixels */
-#define VR_WHEEL_WIN_H       300
-#define VR_WHEEL_WIDTH       0.30f  /* physical width, metres */
-#define VR_WHEEL_DEADZONE    0.45f  /* stick past this picks a wedge */
-#define VR_WHEEL_HOLD_NS     260000000LL  /* dwell before a submenu opens */
-#define VR_WHEEL_REPEAT_FIRST_NS 200000000LL /* pause before a held wedge repeats */
-#define VR_WHEEL_REPEAT_NS   110000000LL  /* interval once it is repeating */
 
 #define VR_SHIPLIST_WIN_W        340
 #define VR_SHIPLIST_WIN_H        404
@@ -161,6 +147,21 @@ unsigned vrDebugInterval(void)
 #define VR_CINEMA_WIDTH    4.2f
 #define VR_CINEMA_DISTANCE 3.5f
 bool32 vrCinemaActive(void);
+/* PC VR 0.24: left-handed play. The trigger, grip, stick and stick click,
+   the laser and the tablet trade hands; face buttons and the d-pad stay
+   where they physically are. 'hand' everywhere is the LOGICAL hand (right =
+   the pointing hand); vrPhys turns it into the physical controller. */
+static bool32 vrLeftHanded = FALSE;
+
+static bool32 vrFpsShown(void);
+
+static uword vrPhys(uword hand)
+{
+    return vrLeftHanded ? (uword)(VR_HAND_COUNT - 1 - hand) : hand;
+}
+#ifndef HW_VR_GL4ES
+static void vrEyeMsaaRebuild(void);
+#endif
 static bool32 vrCinemaMovie(void)
 {
     extern int aviIsPlaying;
@@ -412,12 +413,6 @@ typedef struct {
     fonthandle   cardFont;
     bool32       cardFontTried;
     bool32       cardOverflowLogged;
-    bool32       wheelOpen;
-    sdword       wheelPage;         /* index into vrWheelPage[] */
-    sdword       wheelSlot;         /* highlighted wedge, -1 = none */
-    XrTime       wheelSlotSince;    /* when the highlight last changed */
-    bool32       wheelSubOpened;    /* dwell already opened a submenu */
-    XrTime       wheelRepeatAt;     /* next fire time for a repeating wedge */
     real32       worldScale;        /* game units per metre, runtime */
     real32       scaleBeforeSensors;/* restored when the sensor view closes */
     bool32       prevSensorsOverlay;
@@ -452,6 +447,9 @@ typedef struct {
     bool32       handGrip[VR_HAND_COUNT];
     bool32       cinemaPlaced;      /* PC VR 0.17: cutscene / movie screen */
     Uint32       cinemaHintUntilMs; /* PC VR 0.21: "B  skip" hint */
+    Uint64       fpsLastCounter;    /* PC VR 0.24: frame-rate readout */
+    real32       fpsFrameMs;        /* smoothed frame time */
+    real32       fpsTargetHz;       /* the headset's refresh rate */
     bool32       boxFocus;          /* PC VR 0.18: left-trigger focus box */
     bool32       leftFocusActive;   /* PC VR 0.18: left trigger held */
     unsigned int cardTex, cardFbo;  /* PC VR 0.18: cards draw off-screen */
@@ -471,20 +469,12 @@ typedef struct {
     bool32       hudPlaced;
     bool32       hudFollowing;
     bool32       hudLoggedSeeThrough;
-    /* point-and-click wheel */
-    XrTime       wheelOpenedAt;
-    bool32       wheelSticky;       /* opened by a tap: stays up until closed */
-    sdword       wheelPointSlot;    /* wedge under the right ray, -1 none, -2 hub */
-    bool32       wheelPointHit;
-    XrTime       wheelPointRepeatAt;
     sdword       prevFlickDir;      /* right-stick fleet cycle edge state */
     bool32       prevModifier;      /* left X held: add-to-selection (Shift) */
-    bool32       wheelPrevHeld;
     real32       zoomAtLimit;       /* seconds the zoom has pushed at its limit */
     bool32       zoomLatched;       /* a flow happened: wait for stick centre */
     real32       scaleSmooth;       /* displayed scale, eased toward the target */
     XrTime       scaleSmoothAt;
-    bool32       wheelPlaced;
     sdword       listHover;         /* ship-list item under the right ray */
     sdword       listScroll;        /* first visible ship-list row */
     real32       listScrollAccum;
@@ -2603,7 +2593,7 @@ static bool32 vrPointerFromHand(uword hand, XrTime time, sdword* px, sdword* py,
 
     memset(&location, 0, sizeof(location));
     location.type = XR_TYPE_SPACE_LOCATION;
-    if (XR_FAILED(vrLocateHandSpace(vr.aimSpace[hand], vr.space, time, &location))
+    if (XR_FAILED(vrLocateHandSpace(vr.aimSpace[vrPhys(hand)], vr.space, time, &location))
         || !(location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)
         || !(location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))
     {
@@ -2774,7 +2764,7 @@ static void vrHapticPulse(uword hand, real32 amplitude, XrDuration duration)
     memset(&info, 0, sizeof(info));
     info.type = XR_TYPE_HAPTIC_ACTION_INFO;
     info.action = vr.hapticAction;
-    info.subactionPath = vr.handPath[hand];
+    info.subactionPath = vr.handPath[vrPhys(hand)];
     memset(&vibration, 0, sizeof(vibration));
     vibration.type = XR_TYPE_HAPTIC_VIBRATION;
     vibration.duration = duration;
@@ -2884,6 +2874,32 @@ static void vrDrawNoticeBanner(void)
     sdword cx = MAIN_WindowWidth / 2;
     sdword lineHeight;
 
+    /* PC VR 0.24: frame-rate readout (Settings -> Frame rate), top left */
+    if (vrFpsShown() && vr.fpsFrameMs > 0.0f && !vrCinemaActive())
+    {
+        bool32 const wasPrim = primModeEnabled;
+        fonthandle prevFont;
+        char text[64];
+        real32 fps = 1000.0f / vr.fpsFrameMs;
+        bool32 behind = vr.fpsTargetHz > 0.0f && fps < vr.fpsTargetHz * 0.92f;
+        rectangle r;
+
+        snprintf(text, sizeof(text), "%.0f fps  %.1f ms  (headset %.0f Hz)",
+                 fps, vr.fpsFrameMs, vr.fpsTargetHz);
+        primModeSet2();
+        prevFont = fontMakeCurrent(vrCardFont());
+        r.x0 = 16; r.y0 = 16;
+        r.x1 = r.x0 + fontWidth(text) + 16;
+        r.y1 = r.y0 + fontHeight("Ay") + 10;
+        primRectSolid2(&r, colRGB(14, 22, 32));
+        primRectOutline2(&r, 1, behind ? colRGB(255, 140, 110) : colRGB(90, 160, 120));
+        fontPrint(r.x0 + 8, r.y0 + 5, behind ? colRGB(255, 170, 140) : colRGB(170, 235, 190), text);
+        fontMakeCurrent(prevFont);
+        if (!wasPrim)
+        {
+            primModeClear2();
+        }
+    }
     /* PC VR 0.21: a quiet "B  skip" in the corner of the cinema screen for
        the first few seconds */
     if (vrCinemaActive() && SDL_GetTicks() < vr.cinemaHintUntilMs)
@@ -3042,13 +3058,9 @@ static void vrCardInit(void)
     vr.card[VR_CARD_SHIPS].winWidth = VR_SHIPLIST_WIN_W;
     vr.card[VR_CARD_SHIPS].winHeight = VR_SHIPLIST_WIN_H;
     vr.card[VR_CARD_SHIPS].widthMetres = VR_SHIPLIST_WIDTH;
-    vr.card[VR_CARD_WHEEL].winWidth = VR_WHEEL_WIN_W;
-    vr.card[VR_CARD_WHEEL].winHeight = VR_WHEEL_WIN_H;
-    vr.card[VR_CARD_WHEEL].widthMetres = VR_WHEEL_WIDTH;
     vr.card[VR_CARD_KEYS_L].winWidth = vr.card[VR_CARD_KEYS_R].winWidth = VR_KEYS_WIN_W;
     vr.card[VR_CARD_KEYS_L].winHeight = vr.card[VR_CARD_KEYS_R].winHeight = VR_KEYS_WIN_H;
     vr.card[VR_CARD_KEYS_L].widthMetres = vr.card[VR_CARD_KEYS_R].widthMetres = VR_KEYS_WIDTH;
-    vr.wheelSlot = -1;
 }
 
 /* Created on first use, like the eye buffers: a card is a convenience, so a
@@ -3275,403 +3287,6 @@ static void vrCardDrawControls(vrcard const* card, sdword top)
     }
 }
 
-/*-----------------------------------------------------------------------------
-    Command wheel pages
-----------------------------------------------------------------------------*/
-#define VR_WHEEL_PAGE_ROOT       0
-#define VR_WHEEL_PAGE_FORMATIONS 1
-#define VR_WHEEL_PAGE_TACTICS    2
-#define VR_WHEEL_PAGE_ORDERS     3
-#define VR_WHEEL_PAGE_MANAGERS   4
-#define VR_WHEEL_PAGE_VIEW       5
-#define VR_WHEEL_PAGE_GROUPS     6
-#define VR_WHEEL_PAGE_COUNT      7
-
-typedef struct {
-    char const*    label;
-    vrworldcommand cmd;         /* VRW_CMD_NONE when this only opens a page */
-    sdword         arg;
-    sdword         page;        /* submenu to open, -1 for none */
-    bool32         repeat;      /* fires while held, not on release */
-} vrwheelslot;
-
-typedef struct {
-    char const*  title;
-    sdword       slotCount;
-    vrwheelslot  slot[12];
-} vrwheelpage;
-
-/* A wedge with both a cmd and a page does the cmd on a flick and opens the
-   page on a dwell, so the common case stays a single gesture. */
-static vrwheelpage const vrWheelPage[VR_WHEEL_PAGE_COUNT] = {
-#ifdef HW_VR_GL4ES
-    { "COMMAND", 9, {
-#else
-    { "COMMAND", 10, {
-#endif
-        { "Formation",  VRW_CMD_NONE,        0, VR_WHEEL_PAGE_FORMATIONS },
-        { "Groups",     VRW_CMD_NONE,        0, VR_WHEEL_PAGE_GROUPS },
-        { "Tactics",    VRW_CMD_NONE,        0, VR_WHEEL_PAGE_TACTICS },
-        { "Build",      VRW_CMD_BUILD,       0, -1 },
-        { "Undo",       VRW_CMD_UNDO,        0, -1 },
-        { "Research",   VRW_CMD_RESEARCH,    0, -1 },
-        /* named for the page it opens, not for the command a flick runs -
-           Sensors is the headline entry on that page and stays the flick, but
-           the page is also where focus, scale and select-all live */
-        { "View",       VRW_CMD_SENSORS,     0, VR_WHEEL_PAGE_VIEW },
-        { "Orders",     VRW_CMD_NONE,        0, VR_WHEEL_PAGE_ORDERS },
-        /* B used to be Escape; it is the attack button now, so the game's own
-           menu needs a home that is always reachable */
-        { "Menu",       VRW_CMD_MENU,        0, -1 },
-#ifndef HW_VR_GL4ES
-        /* label is rewritten: Pause / Resume */
-        { "Pause",      VRW_CMD_PAUSE,       0, -1 },
-#endif
-    }},
-    { "FORMATION", 7, {
-        { "Delta",      VRW_CMD_FORM_DELTA,  0, -1 },
-        { "Broad",      VRW_CMD_FORM_BROAD,  0, -1 },
-        { "X",          VRW_CMD_FORM_X,      0, -1 },
-        { "Claw",       VRW_CMD_FORM_CLAW,   0, -1 },
-        { "Wall",       VRW_CMD_FORM_WALL,   0, -1 },
-        { "Sphere",     VRW_CMD_FORM_SPHERE, 0, -1 },
-        { "Custom",     VRW_CMD_FORM_CUSTOM, 0, -1 },
-    }},
-    { "TACTICS", 3, {
-        { "Evasive",    VRW_CMD_TACTIC_EVASIVE,    0, -1 },
-        { "Neutral",    VRW_CMD_TACTIC_NEUTRAL,    0, -1 },
-        { "Aggressive", VRW_CMD_TACTIC_AGGRESSIVE, 0, -1 },
-    }},
-    { "ORDERS", 7, {
-        { "Halt",       VRW_CMD_HALT,      0, -1 },
-        { "Harvest",    VRW_CMD_HARVEST,   0, -1 },
-        { "Dock",       VRW_CMD_DOCK,      0, -1 },
-        { "Special",    VRW_CMD_SPECIAL,   0, -1 },
-        { "Kamikaze",   VRW_CMD_KAMIKAZE,  0, -1 },
-        { "Retire",     VRW_CMD_RETIRE,    0, -1 },
-        { "Scuttle",    VRW_CMD_SCUTTLE,   0, -1 },
-    }},
-    { "MANAGERS", 4, {
-        { "Build",      VRW_CMD_BUILD,      0, -1 },
-        { "Launch",     VRW_CMD_LAUNCH,     0, -1 },
-        { "Research",   VRW_CMD_RESEARCH,   0, -1 },
-        { "Hyperspace", VRW_CMD_HYPERSPACE, 0, -1 },
-    }},
-#ifdef HW_VR_GL4ES
-    { "VIEW", 7, {
-#else
-    /* PC VR adds the draw-distance preset, appended so the existing wedges
-       keep their order */
-    { "VIEW", 9, {
-#endif
-        { "Mothership", VRW_CMD_MOTHERSHIP, 0, -1, FALSE },
-        { "Next focus", VRW_CMD_FOCUS_NEXT, 0, -1, FALSE },
-        { "Bigger",     VRW_CMD_SCALE_UP,   0, -1, TRUE },
-        { "Select all", VRW_CMD_SELECT_ALL, 0, -1, FALSE },
-        { "Sensors",    VRW_CMD_SENSORS,    0, -1, FALSE },
-        { "Smaller",    VRW_CMD_SCALE_DOWN, 0, -1, TRUE },
-        { "Prev focus", VRW_CMD_FOCUS_PREV, 0, -1, FALSE },
-#ifndef HW_VR_GL4ES
-        /* label is rewritten with the current setting when drawn */
-        { "Range",      VRW_CMD_VIEW_DISTANCE, 0, -1, FALSE },
-        { "HUD",        VRW_CMD_HUD,        0, -1, FALSE },
-#endif
-    }},
-    /* group labels are rewritten per frame with their ship counts */
-    { "GROUPS", 10, {
-        { "1", VRW_CMD_GROUP_RECALL, 1, -1 },
-        { "2", VRW_CMD_GROUP_RECALL, 2, -1 },
-        { "3", VRW_CMD_GROUP_RECALL, 3, -1 },
-        { "4", VRW_CMD_GROUP_RECALL, 4, -1 },
-        { "5", VRW_CMD_GROUP_RECALL, 5, -1 },
-        { "6", VRW_CMD_GROUP_RECALL, 6, -1 },
-        { "7", VRW_CMD_GROUP_RECALL, 7, -1 },
-        { "8", VRW_CMD_GROUP_RECALL, 8, -1 },
-        { "9", VRW_CMD_GROUP_RECALL, 9, -1 },
-        { "0", VRW_CMD_GROUP_RECALL, 0, -1 },
-    }},
-};
-
-static vrwheelpage const* vrWheelCurrentPage(void)
-{
-    sdword page = vr.wheelPage;
-
-    if (page < 0 || page >= VR_WHEEL_PAGE_COUNT)
-    {
-        page = VR_WHEEL_PAGE_ROOT;
-    }
-    return &vrWheelPage[page];
-}
-
-/* Wedge under the stick, or -1 inside the deadzone. Slot 0 is straight up and
-   they run clockwise, so a slot's direction never depends on how many slots
-   the page happens to have... except in count, which is why every page keeps
-   its slots in a fixed order. */
-static sdword vrWheelSlotFromStick(real32 x, real32 y, sdword slotCount)
-{
-    real32 angle;
-    sdword slot;
-
-    if (slotCount <= 0 || x * x + y * y < VR_WHEEL_DEADZONE * VR_WHEEL_DEADZONE)
-    {
-        return -1;
-    }
-    angle = atan2f(x, y);                                   //0 = up, cw
-    if (angle < 0.0f)
-    {
-        angle += 6.2831853f;
-    }
-    slot = (sdword)((angle / 6.2831853f) * (real32)slotCount + 0.5f);
-    return slot % slotCount;
-}
-
-/* Is this slot's command available right now? Store-modifier aware. */
-static bool32 vrWheelSlotEnabled(vrwheelslot const* slot, bool32 storeModifier)
-{
-    if (slot->cmd == VRW_CMD_NONE)
-    {
-        return slot->page >= 0;
-    }
-    if (slot->cmd == VRW_CMD_GROUP_RECALL && storeModifier)
-    {
-        return vrWorldCommandEnabled(VRW_CMD_GROUP_STORE, slot->arg);
-    }
-    return vrWorldCommandEnabled(slot->cmd, slot->arg);
-}
-
-/* Radial helpers. Everything is built from filled triangles and thick lines
-   in plain logical-UI coordinates, which are the primitives whose conventions
-   are already proven by the other cards - no guessing at arc angle bases.
-   Slot 0 is straight up and they run clockwise, matching
-   vrWheelSlotFromStick. */
-static void vrWheelPointAt(sdword cx, sdword cy, real32 angle, real32 radius,
-                           sdword* x, sdword* y)
-{
-    *x = cx + (sdword)(sinf(angle) * radius);
-    *y = cy - (sdword)(cosf(angle) * radius);
-}
-
-/* Filled annular sector, as a strip of triangles */
-static void vrWheelSector(sdword cx, sdword cy, real32 from, real32 to,
-                          real32 innerR, real32 outerR, color c)
-{
-    sdword const steps = 10;
-    sdword step;
-
-    for (step = 0; step < steps; step++)
-    {
-        real32 a0 = from + (to - from) * (real32)step / (real32)steps;
-        real32 a1 = from + (to - from) * (real32)(step + 1) / (real32)steps;
-        triangle tri;
-        sdword i0x, i0y, o0x, o0y, i1x, i1y, o1x, o1y;
-
-        vrWheelPointAt(cx, cy, a0, innerR, &i0x, &i0y);
-        vrWheelPointAt(cx, cy, a0, outerR, &o0x, &o0y);
-        vrWheelPointAt(cx, cy, a1, innerR, &i1x, &i1y);
-        vrWheelPointAt(cx, cy, a1, outerR, &o1x, &o1y);
-
-        tri.x0 = i0x; tri.y0 = i0y;
-        tri.x1 = o0x; tri.y1 = o0y;
-        tri.x2 = o1x; tri.y2 = o1y;
-        primTriSolid2(&tri, c);
-        tri.x0 = i0x; tri.y0 = i0y;
-        tri.x1 = o1x; tri.y1 = o1y;
-        tri.x2 = i1x; tri.y2 = i1y;
-        primTriSolid2(&tri, c);
-    }
-}
-
-/* Arc drawn as short chords, so no arc-primitive angle convention is assumed */
-static void vrWheelArc(sdword cx, sdword cy, real32 from, real32 to,
-                       real32 radius, sdword thickness, color c)
-{
-    sdword const steps = 14;
-    sdword step, px = 0, py = 0;
-
-    for (step = 0; step <= steps; step++)
-    {
-        real32 a = from + (to - from) * (real32)step / (real32)steps;
-        sdword x, y;
-
-        vrWheelPointAt(cx, cy, a, radius, &x, &y);
-        if (step > 0)
-        {
-            primLineThick2(px, py, x, y, thickness, c);
-        }
-        px = x;
-        py = y;
-    }
-}
-
-static void vrCardDrawWheel(vrcard const* card)
-{
-    vrwheelpage const* page = vrWheelCurrentPage();
-    bool32 storeModifier = vrActionPressedHand(vr.contextAction, VR_HAND_LEFT);
-    color const band     = colRGB(17, 27, 38);
-    color const bandEdge = colRGB(38, 66, 86);
-    color const spoke    = colRGB(30, 52, 68);
-    color const selFill  = colRGB(30, 74, 104);
-    color const selEdge  = colRGB(120, 214, 255);
-    color const hubFill  = colRGB(12, 20, 29);
-    color const needle   = colRGB(90, 190, 235);
-    color const textOn   = colRGB(228, 238, 246);
-    color const textOff  = colRGB(78, 90, 102);
-    color const textSel  = colRGB(255, 238, 165);
-    color const textMark = colRGB(120, 255, 170);
-    color const titleCol = colRGB(120, 214, 255);
-    color const hint     = colRGB(96, 112, 126);
-    color const shadowC  = colRGB(3, 6, 10);
-    sdword cx = card->winWidth / 2;
-    sdword cy = card->winHeight / 2;
-    sdword span = (card->winWidth < card->winHeight ? card->winWidth
-                                                   : card->winHeight);
-    real32 outerR = (real32)span * 0.44f;
-    real32 innerR = (real32)span * 0.30f;
-    real32 labelR = (innerR + outerR) * 0.5f;
-    sdword hubR = (sdword)((real32)span * 0.155f);
-    sdword lineHeight = fontHeight("Ay");
-    real32 half;
-    real32 lx, ly, stickMag;
-    FontShadowType oldShadow = fontShadowGet();
-    sdword i;
-
-    if (lineHeight <= 0)
-    {
-        lineHeight = 12;
-    }
-    if (page->slotCount <= 0)
-    {
-        return;
-    }
-    half = 3.14159265f / (real32)page->slotCount;
-
-    /* the band the labels live on, then the selected sector on top of it */
-    primCircleBorder(cx, cy, (sdword)innerR, (sdword)outerR, 64, band);
-    if (vr.wheelSlot >= 0 && vr.wheelSlot < page->slotCount)
-    {
-        real32 centre = 6.2831853f * (real32)vr.wheelSlot
-                      / (real32)page->slotCount;
-
-        vrWheelSector(cx, cy, centre - half, centre + half, innerR, outerR,
-                      selFill);
-        vrWheelArc(cx, cy, centre - half, centre + half, outerR, 3, selEdge);
-        vrWheelArc(cx, cy, centre - half, centre + half, innerR, 2, selEdge);
-    }
-
-    /* spokes on the wedge boundaries make the angular mapping visible, which
-       is what lets the wheel become a flick rather than a read */
-    for (i = 0; i < page->slotCount; i++)
-    {
-        real32 edge = 6.2831853f * ((real32)i + 0.5f) / (real32)page->slotCount;
-        sdword ix, iy, ox, oy;
-
-        vrWheelPointAt(cx, cy, edge, innerR, &ix, &iy);
-        vrWheelPointAt(cx, cy, edge, outerR, &ox, &oy);
-        primLineThick2(ix, iy, ox, oy, 1, spoke);
-    }
-    vrWheelArc(cx, cy, 0.0f, 6.2831853f, outerR, 2, bandEdge);
-    vrWheelArc(cx, cy, 0.0f, 6.2831853f, innerR, 1, bandEdge);
-
-    /* live stick needle: proves the stick is registering even in the deadzone */
-    vrActionStick(VR_HAND_LEFT, &lx, &ly);
-    stickMag = sqrtf(lx * lx + ly * ly);
-    if (stickMag > 0.08f)
-    {
-        real32 angle = atan2f(lx, ly);
-        real32 reach = (real32)hubR + 4.0f
-                     + (innerR - (real32)hubR - 8.0f)
-                       * (stickMag > 1.0f ? 1.0f : stickMag);
-        sdword nx, ny;
-
-        vrWheelPointAt(cx, cy, angle, reach, &nx, &ny);
-        primLineThick2(cx, cy, nx, ny, 3,
-                       stickMag >= VR_WHEEL_DEADZONE ? selEdge : needle);
-    }
-
-    /* hub: page title, and the group wheel's live recall/store mode */
-    primCircleSolid2(cx, cy, hubR, 28, vr.wheelPointSlot == -2 ? selFill : hubFill);
-    vrWheelArc(cx, cy, 0.0f, 6.2831853f, (real32)hubR, 2,
-               vr.wheelPointSlot == -2 ? selEdge : bandEdge);
-    fontShadowSet(FS_SE, shadowC);
-    fontPrint(cx - fontWidth((char*)page->title) / 2, cy - lineHeight,
-              titleCol, (char*)page->title);
-    if (page->slot[0].cmd == VRW_CMD_GROUP_RECALL)
-    {
-        char const* mode = storeModifier ? "STORE" : "recall";
-
-        fontPrint(cx - fontWidth((char*)mode) / 2, cy + 2,
-                  storeModifier ? textMark : hint, (char*)mode);
-    }
-
-    for (i = 0; i < page->slotCount; i++)
-    {
-        vrwheelslot const* slot = &page->slot[i];
-        real32 angle = 6.2831853f * (real32)i / (real32)page->slotCount;
-        bool32 enabled = vrWheelSlotEnabled(slot, storeModifier);
-        bool32 active = vrWorldCommandActive(slot->cmd);
-        char const* label = slot->label;
-        char text[32];
-        sdword x, y;
-        color c;
-
-        if (slot->cmd == VRW_CMD_GROUP_RECALL)
-        {
-            sdword size = vrWorldGroupSize(slot->arg);
-
-            if (size > 0)
-            {
-                sprintf(text, "%s\xb7%d", slot->label, (int)size);
-            }
-            else
-            {
-                sprintf(text, "%s", slot->label);
-            }
-            label = text;
-        }
-        else if (slot->cmd == VRW_CMD_VIEW_DISTANCE)
-        {
-            sprintf(text, "%s %.0fx", slot->label, (double)vrWorldViewDistance());
-            label = text;
-        }
-        else if (slot->cmd == VRW_CMD_PAUSE)
-        {
-            label = universePause ? "Resume" : "Pause";
-        }
-        else if (slot->cmd == VRW_CMD_HUD)
-        {
-            label = vr.panelHidden ? "Show HUD" : "Hide HUD";
-        }
-        vrWheelPointAt(cx, cy, angle, labelR, &x, &y);
-        c = !enabled ? textOff
-                     : (i == vr.wheelSlot ? textSel
-                                          : (active ? textMark : textOn));
-        fontPrint(x - fontWidth((char*)label) / 2, y - lineHeight / 2, c,
-                  (char*)label);
-        /* a category wedge says so, so nobody waits for a command that is
-           really a submenu */
-        if (slot->page >= 0 && enabled)
-        {
-            fontPrint(x - fontWidth("...") / 2, y + lineHeight / 2 + 1,
-                      i == vr.wheelSlot ? textSel : hint, "...");
-        }
-        else if (active)
-        {
-            primCircleSolid2(x - fontWidth((char*)label) / 2 - 7, y, 3, 10,
-                             textMark);
-        }
-    }
-
-    /* what the buttons do from here */
-    {
-        char const* back = vr.wheelPage != VR_WHEEL_PAGE_ROOT
-                         ? "point + trigger | centre/B: back"
-                         : "point + trigger | centre/B: close";
-
-        fontPrint(cx - fontWidth((char*)back) / 2,
-                  card->winHeight - lineHeight - 4, hint, (char*)back);
-    }
-    fontShadowSet(oldShadow, shadowC);
-}
 
 static void vrCardDrawStatus(vrcard const* card, sdword top)
 {
@@ -4111,7 +3726,10 @@ static void vrShipListLayout(vrcard const* card, bool32 draw)   /* Ships tab */
 #define VR_SET_MIRROR      7
 #define VR_SET_LABELS      8
 #define VR_SET_HAPTICS     9
-#define VR_SET_COUNT       10
+#define VR_SET_MSAA        10   /* PC VR 0.24 */
+#define VR_SET_FPS         11
+#define VR_SET_HANDED      12
+#define VR_SET_COUNT       13
 
 typedef struct {
     char const* key;            /* in vrsettings.cfg */
@@ -4132,9 +3750,19 @@ static vrsettingdef const vrSettingDefs[VR_SET_COUNT] = {
     { "monitor",     "Monitor shows", 2, 1, { "Interface", "Headset view" } },
     { "labels",      "Button labels", 3, 0, { "When looking", "Always", "Off" } },
     { "haptics",     "Haptics",      3, 1, { "Full", "Reduced", "Off" } },
+    { "antialiasing","Anti-aliasing", 4, 2, { "Off", "2x", "4x", "8x" } },
+    { "framerate",   "Frame rate",   2, 0, { "Hidden", "Shown" } },
+    { "main_hand",   "Main hand",    2, 0, { "Right", "Left" } },
 };
 
 static sdword vrSettings[VR_SET_COUNT];
+static bool32 vrMsaaSaved = FALSE;          /* PC VR 0.24: in the file? */
+
+static bool32 vrFpsShown(void)
+{
+    return vrSettings[VR_SET_FPS] == 1;
+}
+
 
 static real32 vrSettingTurnRate(void)
 {
@@ -4164,6 +3792,20 @@ static void vrSettingsApply(void)
     vrWorldViewDistanceSet(ranges[vrSettings[VR_SET_RANGE]]);
     vr.panelHidden = vrSettings[VR_SET_HUD] == 1;
     vrHapticsLevel = vrSettings[VR_SET_HAPTICS];
+    vrLeftHanded = vrSettings[VR_SET_HANDED] == 1;
+#ifndef HW_VR_GL4ES
+    {
+        static sdword const samples[4] = {0, 2, 4, 8};
+        extern sdword vrMsaaRequested;
+        sdword want = samples[vrSettings[VR_SET_MSAA]];
+
+        if (want != vrMsaaRequested)
+        {
+            vrMsaaRequested = want;
+            vrEyeMsaaRebuild();
+        }
+    }
+#endif
 }
 
 static void vrSettingsPath(char* out, size_t size)
@@ -4244,6 +3886,10 @@ static void vrSettingsLoad(void)
                     if (strcmp(eq, vrSettingDefs[i].names[j]) == 0)
                     {
                         vrSettings[i] = j;
+                        if (i == VR_SET_MSAA)
+                        {
+                            vrMsaaSaved = TRUE;
+                        }
                     }
                 }
             }
@@ -4251,6 +3897,15 @@ static void vrSettingsLoad(void)
         fclose(file);
         SDL_Log("VR: settings loaded from %s", path);
     }
+#ifndef HW_VR_GL4ES
+    if (!vrMsaaSaved)
+    {
+        extern sdword vrMsaaRequested;
+
+        vrSettings[VR_SET_MSAA] = vrMsaaRequested >= 8 ? 3 : vrMsaaRequested >= 4 ? 2
+                                : vrMsaaRequested >= 2 ? 1 : 0;
+    }
+#endif
     vrSettingsApply();
 }
 
@@ -4287,23 +3942,23 @@ static void vrSettingsTabLayout(vrcard const* card, bool32 draw)
 
     for (i = 0; i < VR_SET_COUNT; i++)
     {
-        sdword y = VR_LIST_TOP + 4 + i * 32;
+        sdword y = VR_LIST_TOP + 2 + i * 27;     /* PC VR 0.24: 13 rows */
 
         if (draw)
         {
-            fontPrint(12, y + 7, colRGB(210, 225, 235), (char*)vrSettingDefs[i].label);
+            fontPrint(12, y + 5, colRGB(210, 225, 235), (char*)vrSettingDefs[i].label);
             fontPrint(240 - fontWidth((char*)vrSettingDefs[i].names[vrSettings[i]]) / 2,
-                      y + 7, colRGB(255, 205, 110),
+                      y + 5, colRGB(255, 205, 110),
                       (char*)vrSettingDefs[i].names[vrSettings[i]]);
         }
-        vrListAdd(VR_LI_SETTING_DOWN, 150, y, 180, y + 28, i, NULL);
-        vrListButton(150, y, 180, y + 28, "<", vr.listHover == vrListItemCount - 1, draw);
-        vrListAdd(VR_LI_SETTING_UP, 300, y, 330, y + 28, i, NULL);
-        vrListButton(300, y, 330, y + 28, ">", vr.listHover == vrListItemCount - 1, draw);
+        vrListAdd(VR_LI_SETTING_DOWN, 150, y, 180, y + 24, i, NULL);
+        vrListButton(150, y, 180, y + 24, "<", vr.listHover == vrListItemCount - 1, draw);
+        vrListAdd(VR_LI_SETTING_UP, 300, y, 330, y + 24, i, NULL);
+        vrListButton(300, y, 330, y + 24, ">", vr.listHover == vrListItemCount - 1, draw);
     }
     if (draw)
     {
-        fontPrint(12, VR_LIST_TOP + 8 + VR_SET_COUNT * 32, colRGB(150, 165, 180),
+        fontPrint(12, VR_LIST_TOP + 4 + VR_SET_COUNT * 27, colRGB(150, 165, 180),
                   "Saved automatically.");
     }
 }
@@ -4494,7 +4149,7 @@ static bool32 vrCardRayHit(vrcard const* card, uword hand, XrTime time,
     }
     memset(&location, 0, sizeof(location));
     location.type = XR_TYPE_SPACE_LOCATION;
-    if (XR_FAILED(vrLocateHandSpace(vr.aimSpace[hand], vr.space, time, &location))
+    if (XR_FAILED(vrLocateHandSpace(vr.aimSpace[vrPhys(hand)], vr.space, time, &location))
         || !(location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)
         || !(location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))
     {
@@ -4686,19 +4341,31 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
     bool32 frame = vr.pauseOnDpad;                          //Steam Frame layout
     sdword lh = fontHeight("Ay");
     sdword cx = 46, cy = 96, lx = 104;
+    /* 'hand' is the physical controller; what its trigger, grip and stick do
+       depends on which hand plays the pointing role (PC VR 0.24) */
+    bool32 pointer = vrPhys(hand) == VR_HAND_RIGHT;
+    sdword row = 6;
 
     (void)card;
     if (lh <= 0)
     {
         lh = 12;
     }
-    fontPrint(8, 6, colRGB(120, 230, 255),
+    fontPrint(8, row, colRGB(120, 230, 255),
               hand == VR_HAND_RIGHT ? "RIGHT HAND" : "LEFT HAND");
+    if (pointer)
+    {
+        vrKeysLabel(lx, row, "Trg", "select (hold: box)");
+        vrKeysLabel(lx, row + lh + 4, "Grp", "hold: add to selection");
+    }
+    else
+    {
+        vrKeysLabel(lx, row, "Trg", "follow what it points at");
+        vrKeysLabel(lx, row + lh + 4, "", "drag: focus box");
+    }
     if (hand == VR_HAND_RIGHT)
     {
-        vrKeysLabel(lx, 6, "Trg", "select (hold: box)");
-        vrKeysLabel(lx, 6 + lh + 4, "Grp", "hold: add to selection");
-        vrKeysLabel(lx, 6 + 2 * (lh + 4), "Shl", "guard (drag: guard box)");
+        vrKeysLabel(lx, row + 2 * (lh + 4), "Shl", "guard (drag: guard box)");
         if (frame)
         {
             vrKeysButton(cx, cy - 26, "Y", TRUE);
@@ -4719,14 +4386,9 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
             vrKeysLabel(lx, cy - 30 + 2 * (lh + 4), "", "  nothing to cancel:");
             vrKeysLabel(lx, cy - 30 + 3 * (lh + 4), "", "  attack (hold: box)");
         }
-        vrKeysButton(cx, 168, "S", TRUE);
-        vrKeysLabel(lx, 150, "Stk", "turn / zoom");
-        vrKeysLabel(lx, 150 + lh + 4, "", "click: follow selection");
     }
     else
     {
-        vrKeysLabel(lx, 6, "Trg", "follow what it points at");
-        vrKeysLabel(lx, 6 + lh + 4, "", "drag: focus box; R stick orbits");
         if (frame)
         {
             vrKeysButton(cx, cy - 24, "^", FALSE);
@@ -4744,7 +4406,15 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
             vrKeysButton(cx + 14, cy - 12, "Y", TRUE);
             vrKeysLabel(lx, cy - 24 + lh + 4, "Y", "game menu");
         }
-        vrKeysButton(cx, 168, "S", TRUE);
+    }
+    vrKeysButton(cx, 168, "S", TRUE);
+    if (pointer)
+    {
+        vrKeysLabel(lx, 150, "Stk", "turn / zoom");
+        vrKeysLabel(lx, 150 + lh + 4, "", "click: follow selection");
+    }
+    else
+    {
         vrKeysLabel(lx, 150, "Stk", "glide across the map");
         vrKeysLabel(lx, 150 + lh + 4, "", frame ? "click: focus on selection"
                                                 : "click: pause (hold: focus)");
@@ -4824,11 +4494,7 @@ static void vrCardRender(sdword index, uint32_t imageIndex)
     primRectSolid2(&rect, backdrop);
     primRectOutline2(&rect, 2, edge);
     previousFont = fontMakeCurrent(vrCardFont());
-    if (index == VR_CARD_WHEEL)
-    {
-        vrCardDrawWheel(card);
-    }
-    else if (index == VR_CARD_KEYS_L || index == VR_CARD_KEYS_R)
+    if (index == VR_CARD_KEYS_L || index == VR_CARD_KEYS_R)
     {
         vrCardDrawKeys(card, index == VR_CARD_KEYS_L ? VR_HAND_LEFT : VR_HAND_RIGHT);
     }
@@ -4855,8 +4521,7 @@ static void vrCardRender(sdword index, uint32_t imageIndex)
     /* PC VR 0.15: where the laser meets the card. The headset draws cards
        over the 3D world, so the beam itself is hidden behind them. */
     {
-        bool32 hit = index == VR_CARD_WHEEL ? vr.wheelPointHit
-                   : vr.cardPointValid[index];
+        bool32 hit = vr.cardPointValid[index];
 
         if (hit)
         {
@@ -4987,7 +4652,7 @@ static void vrUpdateCardPoses(XrTime displayTime)
        and it drops out of view when the hand drops. */
     memset(&aim, 0, sizeof(aim));
     aim.type = XR_TYPE_SPACE_LOCATION;
-    if (XR_SUCCEEDED(vrLocateHandSpace(vr.aimSpace[VR_HAND_LEFT], vr.space,
+    if (XR_SUCCEEDED(vrLocateHandSpace(vr.aimSpace[vrPhys(VR_HAND_LEFT)], vr.space,
                                        displayTime, &aim))
         && (aim.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)
         && (aim.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))
@@ -5022,50 +4687,6 @@ static void vrUpdateCardPoses(XrTime displayTime)
         }
     }
     vrUpdateKeysPoses(displayTime, wanted);
-}
-
-/* The wheel opens in front of the player, a little below eye level and at
-   arm's length, facing them, and stays where it opened until it closes.
-   (It used to ride the left wrist, which left the right hand pointing at it
-   edge-on: the right controller sits beside the left one, so its ray met the
-   wrist-mounted wheel at a grazing angle and missed.) Its "up" is the world's,
-   so a stick direction always means the same wedge. */
-static void vrUpdateWheelPose(XrTime displayTime)
-{
-    vrcard* wheel = &vr.card[VR_CARD_WHEEL];
-    XrPosef head;
-    XrVector3f toHead;
-    real32 yaw, mag;
-
-    if (!vr.wheelOpen)
-    {
-        wheel->poseValid = FALSE;
-        vr.wheelPlaced = FALSE;
-        return;
-    }
-    if (vr.wheelPlaced)
-    {
-        return;
-    }
-    if (!vrLocateHead(displayTime, &head))
-    {
-        wheel->poseValid = FALSE;
-        return;
-    }
-    yaw = vrHeadYaw(head);
-    wheel->pose.position.x = head.position.x - sinf(yaw) * 0.48f;
-    wheel->pose.position.y = head.position.y - 0.20f;
-    wheel->pose.position.z = head.position.z - cosf(yaw) * 0.48f;
-    toHead.x = wheel->pose.position.x - head.position.x;
-    toHead.y = wheel->pose.position.y - head.position.y;
-    toHead.z = wheel->pose.position.z - head.position.z;
-    mag = sqrtf(toHead.x * toHead.x + toHead.y * toHead.y + toHead.z * toHead.z);
-    toHead.x /= mag;
-    toHead.y /= mag;
-    toHead.z /= mag;
-    vrLookOrientation(toHead, &wheel->pose.orientation);
-    wheel->poseValid = vrPoseSubmittable(&wheel->pose);
-    vr.wheelPlaced = wheel->poseValid;
 }
 
 /* Draw, blit and describe one card as a quad layer. Returns FALSE when the
@@ -5121,6 +4742,13 @@ static bool32 vrActionPressedHand(XrAction action, uword hand)
     XrActionStateGetInfo getInfo;
     XrActionStateBoolean state;
 
+    /* PC VR 0.24: trigger, grip and stick click follow the main hand */
+    if (action == vr.selectAction || action == vr.gripAction
+        || action == vr.stickClickAction)
+    {
+        hand = vrPhys(hand);
+    }
+
     if (vrTest.active)
     {
         if (action == vr.selectAction)     return vrTest.button[hand][0];
@@ -5171,6 +4799,8 @@ static void vrActionStick(uword hand, real32* x, real32* y)
     XrActionStateGetInfo getInfo;
     XrActionStateVector2f state;
 
+    hand = vrPhys(hand);                    /* PC VR 0.24: main hand */
+
     *x = *y = 0.0f;
     if (vrTest.active)
     {
@@ -5199,7 +4829,7 @@ static bool32 vrHandAimLocal(uword hand, XrTime time, real32 pos[3], real32 dir[
 
     memset(&location, 0, sizeof(location));
     location.type = XR_TYPE_SPACE_LOCATION;
-    if (XR_FAILED(vrLocateHandSpace(vr.aimSpace[hand], vr.space, time, &location))
+    if (XR_FAILED(vrLocateHandSpace(vr.aimSpace[vrPhys(hand)], vr.space, time, &location))
         || !(location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)
         || !(location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))
     {
@@ -5362,7 +4992,8 @@ static void vrLocateHands(XrTime time)
            untracked, so fall back to the aim pose */
         for (attempt = 0; attempt < 2 && !vr.handPoseValid[hand]; attempt++)
         {
-            XrSpace space = attempt == 0 ? vr.gripSpace[hand] : vr.aimSpace[hand];
+            XrSpace space = attempt == 0 ? vr.gripSpace[vrPhys(hand)]
+                                         : vr.aimSpace[vrPhys(hand)];
 
             if (space == XR_NULL_HANDLE)
             {
@@ -5456,352 +5087,6 @@ static void vrTogglePause(void)
     SDL_Log("VR: pause toggled (was %s)", universePause ? "paused" : "running");
 }
 
-/* Close the wheel, optionally running whatever wedge is highlighted. */
-/* Run one wedge. Shared by release-to-commit and by repeating wedges, so a
-   held wedge and a released one can never mean different things. */
-static void vrWheelFire(vrwheelslot const* slot, real32 haptic)
-{
-    vrworldcommand cmd = slot->cmd;
-
-    if (cmd == VRW_CMD_NONE)
-    {
-        return;
-    }
-    /* the group page is the one place a modifier changes the verb */
-    if (cmd == VRW_CMD_GROUP_RECALL
-        && vrActionPressedHand(vr.contextAction, VR_HAND_LEFT))
-    {
-        cmd = VRW_CMD_GROUP_STORE;
-    }
-    /* size and placement are presentation, so the OpenXR layer owns them
-       rather than vrworld */
-    if (cmd == VRW_CMD_SCALE_UP || cmd == VRW_CMD_SCALE_DOWN)
-    {
-        if (vrViewSizeStep(cmd == VRW_CMD_SCALE_UP
-                           ? VR_WORLD_SCALE_STEP : 1.0f / VR_WORLD_SCALE_STEP))
-        {
-            vrHapticPulse(VR_HAND_LEFT, haptic * 0.5f, 18000000);
-        }
-        return;
-    }
-    if (cmd == VRW_CMD_PAUSE)
-    {
-        vrTogglePause();
-        vrHapticPulse(VR_HAND_LEFT, haptic, 30000000);
-        return;
-    }
-    if (cmd == VRW_CMD_HUD)
-    {
-        vr.panelHidden = !vr.panelHidden;
-        vrSettingsSync();
-        vrHapticPulse(VR_HAND_LEFT, haptic, 30000000);
-        SDL_Log("VR: HUD %s", vr.panelHidden ? "hidden" : "shown");
-        return;
-    }
-    /* Escape is a keystroke into the game's own region tree, not a fleet
-       order, so it belongs on this side of the boundary too. Pressed and
-       released together: the menu opens on the key down, and leaving it held
-       would arm nothing but the next screen's Escape handler. */
-    if (cmd == VRW_CMD_MENU)
-    {
-        vrPushKey(SDLK_ESCAPE, SDL_SCANCODE_ESCAPE, TRUE);
-        vrPushKey(SDLK_ESCAPE, SDL_SCANCODE_ESCAPE, FALSE);
-        vrHapticPulse(VR_HAND_LEFT, haptic, 40000000);
-        SDL_Log("VR: wheel opened the game menu");
-        return;
-    }
-    if (vrWorldCommand(cmd, slot->arg))
-    {
-        vrHapticPulse(VR_HAND_LEFT, haptic, 40000000);
-    }
-    if (cmd == VRW_CMD_VIEW_DISTANCE)
-    {
-        vrSettingsSync();
-    }
-}
-
-static void vrWheelClose(bool32 commit)
-{
-    if (!vr.wheelOpen)
-    {
-        return;
-    }
-    if (commit && vr.wheelSlot >= 0)
-    {
-        vrwheelpage const* page = vrWheelCurrentPage();
-
-        if (vr.wheelSlot < page->slotCount
-            && !page->slot[vr.wheelSlot].repeat)
-        {
-            vrWheelFire(&page->slot[vr.wheelSlot], 0.50f);
-        }
-    }
-    SDL_Log("VR: wheel closed (commit=%d page=%d slot=%d)", (int)commit,
-            (int)vr.wheelPage, (int)vr.wheelSlot);
-    vr.wheelOpen = FALSE;
-    vr.wheelPage = VR_WHEEL_PAGE_ROOT;
-    vr.wheelSlot = -1;
-    vr.wheelSubOpened = FALSE;
-}
-
-/* Open a wedge's page, highlighting nothing, so the stick's or the ray's
-   current direction cannot immediately commit something on the new page. */
-static void vrWheelDescend(sdword page, XrTime time, uword hand)
-{
-    vr.wheelPage = page;
-    vr.wheelSlot = -1;
-    vr.wheelSlotSince = time;
-    vr.wheelSubOpened = TRUE;
-    vrHapticPulse(hand, 0.30f, 22000000);
-    SDL_Log("VR: wheel descended to page %d", (int)page);
-}
-
-/* The left trigger opens the wheel, two ways:
-   - tap it, and the wheel stays up: point the right hand at a wedge and pull
-     the right trigger to pick it (or tilt the left stick and tap again);
-   - hold it, tilt the left stick at a wedge and let go, which picks it -
-     the original flick, for when the wheel is learned.
-   Dwelling the stick on a category wedge opens its page either way. */
-static void vrUpdateWheelInput(XrTime time, bool32 held)
-{
-    vrwheelpage const* page;
-    real32 lx, ly;
-    sdword slot;
-    bool32 pressed = held && !vr.wheelPrevHeld;
-    bool32 released = !held && vr.wheelPrevHeld;
-
-    vr.wheelPrevHeld = held;
-    if (pressed && !vr.wheelOpen)
-    {
-        vr.wheelOpen = TRUE;
-        vr.wheelSticky = FALSE;
-        vr.wheelOpenedAt = time;
-        vr.wheelPage = VR_WHEEL_PAGE_ROOT;
-        vr.wheelSlot = -1;
-        vr.wheelSlotSince = time;
-        vr.wheelSubOpened = FALSE;
-        vr.wheelPointSlot = -1;
-        vrHapticPulse(VR_HAND_LEFT, 0.25f, 20000000);
-        SDL_Log("VR: wheel opened");
-        return;
-    }
-    if (!vr.wheelOpen)
-    {
-        return;
-    }
-    page = vrWheelCurrentPage();
-    if (pressed && vr.wheelSticky)
-    {
-        /* a second tap picks what the stick is on, or closes the wheel */
-        if (vr.wheelSlot >= 0 && vr.wheelSlot < page->slotCount
-            && page->slot[vr.wheelSlot].page >= 0)
-        {
-            vrWheelDescend(page->slot[vr.wheelSlot].page, time, VR_HAND_LEFT);
-            return;
-        }
-        vrWheelClose(vr.wheelSlot >= 0);
-        return;
-    }
-    if (released && !vr.wheelSticky)
-    {
-        if (vr.wheelSlot >= 0)
-        {
-            vrWheelClose(TRUE);
-        }
-        else if (time - vr.wheelOpenedAt < (vrTest.active ? 4000000000LL : 450000000LL))
-        {
-            vr.wheelSticky = TRUE;
-            SDL_Log("VR: wheel held open for pointing");
-        }
-        else
-        {
-            vrWheelClose(FALSE);
-        }
-        return;
-    }
-
-    vrActionStick(VR_HAND_LEFT, &lx, &ly);
-    slot = vrWheelSlotFromStick(lx, ly, page->slotCount);
-    if (slot < 0 && vr.wheelPointHit)
-    {
-        return;                                 /* the right hand is pointing */
-    }
-    if (slot != vr.wheelSlot)
-    {
-        vr.wheelSlot = slot;
-        vr.wheelSlotSince = time;
-        vr.wheelRepeatAt = time + VR_WHEEL_REPEAT_FIRST_NS;
-        vr.wheelSubOpened = FALSE;
-        if (slot >= 0)
-        {
-            vrHapticPulse(VR_HAND_LEFT, 0.16f, 10000000);
-        }
-        return;
-    }
-    /* A wedge that adjusts a continuous quantity - the battle's size - would
-       be useless at one step per pick, so those fire on an interval while
-       the stick holds them, and the release does not fire them again. */
-    if (slot >= 0 && slot < page->slotCount && page->slot[slot].repeat)
-    {
-        if (time >= vr.wheelRepeatAt)
-        {
-            vrWheelFire(&page->slot[slot], 0.30f);
-            vr.wheelRepeatAt = time + VR_WHEEL_REPEAT_NS;
-        }
-        return;
-    }
-    if (slot >= 0 && !vr.wheelSubOpened && slot < page->slotCount
-        && page->slot[slot].page >= 0
-        && time - vr.wheelSlotSince >= VR_WHEEL_HOLD_NS)
-    {
-        vrWheelDescend(page->slot[slot].page, time, VR_HAND_LEFT);
-    }
-}
-
-/* Point-and-click on the wheel with the right hand. Returns TRUE when the
-   right ray is on the wheel, in which case the right trigger belongs to it. */
-static bool32 vrUpdateWheelPointer(XrTime time, bool32 triggerDown,
-                                   bool32 triggerPressed)
-{
-    vrcard const* card = &vr.card[VR_CARD_WHEEL];
-    vrwheelpage const* page;
-    XrSpaceLocation location;
-    XrVector3f forward = {0.0f, 0.0f, -1.0f}, direction, origin, local, localDir;
-    real32 t, height, u, v, x, y, dx, dy, r, angle, span;
-    sdword slot;
-
-    vr.wheelPointHit = FALSE;
-    vr.wheelPointSlot = -1;
-    if (!vr.wheelOpen || !card->poseValid || card->winWidth <= 0)
-    {
-        return FALSE;
-    }
-    memset(&location, 0, sizeof(location));
-    location.type = XR_TYPE_SPACE_LOCATION;
-    if (XR_FAILED(vrLocateHandSpace(vr.aimSpace[VR_HAND_RIGHT], vr.space, time, &location))
-        || !(location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)
-        || !(location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT))
-    {
-        return FALSE;
-    }
-    vrQuatRotate(location.pose.orientation, forward, &direction);
-    origin.x = location.pose.position.x - card->pose.position.x;
-    origin.y = location.pose.position.y - card->pose.position.y;
-    origin.z = location.pose.position.z - card->pose.position.z;
-    vrQuatUnrotate(card->pose.orientation, origin, &local);
-    vrQuatUnrotate(card->pose.orientation, direction, &localDir);
-    if (localDir.z > -1e-5f)
-    {
-        return FALSE;
-    }
-    t = -local.z / localDir.z;
-    if (t <= 0.0f)
-    {
-        return FALSE;
-    }
-    height = card->widthMetres * (real32)card->winHeight / (real32)card->winWidth;
-    u = (local.x + t * localDir.x) / card->widthMetres + 0.5f;
-    v = 0.5f - (local.y + t * localDir.y) / height;
-
-    if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f)
-    {
-        return FALSE;
-    }
-    vr.wheelPointHit = TRUE;
-    vrWorldSetRayLimit(VR_HAND_RIGHT, t);
-
-    /* same geometry vrCardDrawWheel lays out */
-    x = u * (real32)card->winWidth;
-    y = v * (real32)card->winHeight;
-    vr.cardPointX[VR_CARD_WHEEL] = x;
-    vr.cardPointY[VR_CARD_WHEEL] = y;
-    dx = x - (real32)(card->winWidth / 2);
-    dy = y - (real32)(card->winHeight / 2);
-    span = (real32)(card->winWidth < card->winHeight ? card->winWidth : card->winHeight);
-    r = sqrtf(dx * dx + dy * dy);
-    page = vrWheelCurrentPage();
-    slot = -1;
-    if (r < span * 0.155f)
-    {
-        slot = -2;                                          /* the hub */
-    }
-    else if (r <= span * 0.50f && page->slotCount > 0)
-    {
-        angle = atan2f(dx, -dy);                            /* 0 = up, clockwise */
-        if (angle < 0.0f)
-        {
-            angle += 6.2831853f;
-        }
-        slot = ((sdword)((angle / 6.2831853f) * (real32)page->slotCount + 0.5f))
-             % page->slotCount;
-    }
-    vr.wheelPointSlot = slot;
-    if (slot >= 0 && slot != vr.wheelSlot)
-    {
-        vr.wheelSlot = slot;
-        vr.wheelSlotSince = time;
-        vr.wheelSubOpened = TRUE;               /* pointing never dwell-opens */
-        vrHapticPulse(VR_HAND_RIGHT, 0.14f, 9000000);
-    }
-    else if (slot == -2 && vr.wheelSlot != -1)
-    {
-        vr.wheelSlot = -1;
-    }
-
-    if (triggerPressed)
-    {
-        if (slot == -2)
-        {
-            if (vr.wheelPage != VR_WHEEL_PAGE_ROOT)
-            {
-                vr.wheelPage = VR_WHEEL_PAGE_ROOT;
-                vr.wheelSlot = -1;
-                vrHapticPulse(VR_HAND_RIGHT, 0.22f, 18000000);
-            }
-            else
-            {
-                vrWheelClose(FALSE);
-            }
-        }
-        else if (slot >= 0 && slot < page->slotCount)
-        {
-            vrwheelslot const* picked = &page->slot[slot];
-
-            if (picked->page >= 0)
-            {
-                vrWheelDescend(picked->page, time, VR_HAND_RIGHT);
-            }
-            else if (vrWheelSlotEnabled(picked,
-                         vrActionPressedHand(vr.contextAction, VR_HAND_LEFT)))
-            {
-                SDL_Log("VR: wheel pick '%s' by pointing", picked->label);
-                vrWheelFire(picked, 0.50f);
-                vrHapticPulse(VR_HAND_RIGHT, 0.40f, 30000000);
-                if (picked->repeat)
-                {
-                    vr.wheelPointRepeatAt = time + VR_WHEEL_REPEAT_FIRST_NS;
-                }
-                else
-                {
-                    vr.wheelSlot = -1;
-                    vrWheelClose(FALSE);
-                }
-            }
-            else
-            {
-                vrHapticPulse(VR_HAND_RIGHT, 0.08f, 12000000);  /* greyed out */
-            }
-        }
-    }
-    else if (triggerDown && slot >= 0 && slot < page->slotCount
-             && page->slot[slot].repeat && time >= vr.wheelPointRepeatAt)
-    {
-        vrWheelFire(&page->slot[slot], 0.30f);
-        vr.wheelPointRepeatAt = time + VR_WHEEL_REPEAT_NS;
-    }
-    return TRUE;
-}
-
 static void vrUpdateInput(XrTime time)
 {
     XrActiveActionSet activeSet;
@@ -5817,7 +5102,6 @@ static void vrUpdateInput(XrTime time)
     bool32 panelOwns[VR_HAND_COUNT] = {FALSE, FALSE};
     bool32 select[VR_HAND_COUNT], context[VR_HAND_COUNT], back[VR_HAND_COUNT];
     bool32 managerOpen, managerActive, keysOpen;
-    bool32 wheelOwnsRight = FALSE;
     bool32 listOwnsRight = FALSE;
     uword const handOrder[VR_HAND_COUNT] = {VR_HAND_RIGHT, VR_HAND_LEFT};
     real32 deltaSeconds = 1.0f / 72.0f;
@@ -6005,10 +5289,6 @@ static void vrUpdateInput(XrTime time)
             }
             vrWorldSweepCancel();
             vrWorldTargetSweepCancel();
-            if (vr.wheelOpen)
-            {
-                vrWheelClose(FALSE);
-            }
             vr.selectGestureHand = -1;
             vr.selectGestureMode = VR_GESTURE_NONE;
             vr.contextGestureHand = -1;
@@ -6025,24 +5305,6 @@ static void vrUpdateInput(XrTime time)
             SDL_Log("VR: mission sensors briefing over - hands back");
         }
         vr.prevBriefing = briefing;
-    }
-
-    /* The command wheel owns the left hand while it is up. In menus the left
-       trigger keeps its ordinary click, so this is in-game only.
-
-       Deliberately available with a manager open: the wheel is the only
-       VR-native route to the managers, and Homeworld's own taskbar cannot
-       serve that purpose because opening a manager detaches the taskbar
-       regions from the region tree (tbDisable) and modal front-end screens
-       set RPE_ModalBreak, which stops events propagating to it. Without this
-       there is no way to go from one manager to another. */
-    /* PC VR 0.16: the command wheel is gone (everything on it is on the
-       tablet or a button). The left trigger follows whatever the LEFT laser
-       is on - including enemies, asteroids and derelicts that cannot be
-       selected - and the right stick orbits and zooms around it. */
-    if (vr.wheelOpen)
-    {
-        vrWheelClose(FALSE);
     }
 
     /* feed both aim rays into the world-interaction layer (in-game only;
@@ -6071,10 +5333,7 @@ static void vrUpdateInput(XrTime time)
                     dir[VR_HAND_RIGHT][2]);
         }
     }
-    wheelOwnsRight = vrUpdateWheelPointer(time, select[VR_HAND_RIGHT],
-                                          select[VR_HAND_RIGHT]
-                                          && !vr.prevSelect[VR_HAND_RIGHT]);
-    if (!wheelOwnsRight && vr.worldInteractive && !managerActive && !keysOpen
+    if (vr.worldInteractive && !managerActive && !keysOpen
         && vr.selectGestureHand != VR_HAND_RIGHT
         && vr.contextGestureHand != VR_HAND_RIGHT)
     {
@@ -6197,11 +5456,11 @@ static void vrUpdateInput(XrTime time)
            other manager's, leaving a strategic view that could be pointed at
            but never moved. Selection there already works, since dragging the
            ray band-boxes exactly as dragging a mouse does. */
-        if (managerActive || vr.wheelOpen)
+        if (managerActive)
         {
             vrWorldGlideStop();     //PC VR 0.15.1: no lurch when it closes
         }
-        if (vrWorldSensorsActive() && !vr.wheelOpen)
+        if (vrWorldSensorsActive())
         {
             if (lx * lx + ly * ly > 0.04f)
             {
@@ -6212,7 +5471,7 @@ static void vrUpdateInput(XrTime time)
                 vrWorldSensorsZoom(1.0f - ry * 0.030f);
             }
         }
-        else if (!managerActive && !vr.wheelOpen)
+        else if (!managerActive)
         {
             /* PC VR 0.10: the left stick glides the view's focus across the
                flat movement plane, in the direction the player is facing. */
@@ -6454,10 +5713,10 @@ static void vrUpdateInput(XrTime time)
             vr.prevSelect[hand] = select[hand];             //left trigger: follow (handled above)
             continue;
         }
-        if (hand == VR_HAND_RIGHT && (wheelOwnsRight || listOwnsRight)
+        if (hand == VR_HAND_RIGHT && listOwnsRight
             && vr.selectGestureHand != (sdword)hand)
         {
-            vr.prevSelect[hand] = select[hand];             //pointing at the wheel
+            vr.prevSelect[hand] = select[hand];             //pointing at the tablet
             continue;
         }
         if (select[hand] && !vr.prevSelect[hand])
@@ -6676,7 +5935,7 @@ static void vrUpdateInput(XrTime time)
                 {
                     /* Left X is a held modifier in-game: add to the
                        selection (Shift), and store rather than recall on the
-                       wheel's Groups page. Undo lives on the wheel. */
+                       groups. */
                     vrHapticPulse(hand, 0.12f, 12000000);
                 }
                 else if (panelOwns[hand])
@@ -6902,7 +6161,7 @@ static void vrUpdateInput(XrTime time)
 
        B only means attack while the game world is live. In the front end and
        the briefings it is still Escape, which is the one thing a back button
-       must do in a menu. In-game Escape moved to the wheel's Menu wedge. */
+       must do in a menu. In game, Escape is the d-pad's game-menu button. */
     for (orderIndex = 0; orderIndex < VR_HAND_COUNT; orderIndex++)
     {
         hand = handOrder[orderIndex];
@@ -6920,25 +6179,9 @@ static void vrUpdateInput(XrTime time)
                 vrPushKey(SDLK_ESCAPE, SDL_SCANCODE_ESCAPE, TRUE);
                 vrHapticPulse(hand, 0.20f, 16000000);
             }
-            else if (vr.wheelOpen)
-            {
-                if (vr.wheelPage != VR_WHEEL_PAGE_ROOT)
-                {
-                    vr.wheelPage = VR_WHEEL_PAGE_ROOT;      //back up a level
-                    vr.wheelSlot = -1;
-                    vr.wheelSlotSince = time;
-                    vr.wheelSubOpened = FALSE;
-                    SDL_Log("VR: wheel back to root");
-                }
-                else
-                {
-                    vrWheelClose(FALSE);
-                }
-                vrHapticPulse(hand, 0.22f, 18000000);
-            }
             /* An order still being placed is cancelled by either back
                button. (A path already being flown is stopped with Halt on
-               the wheel's Orders page; Y is the game menu.) */
+               the tablet's Orders tab; Y is the game menu.) */
             else if (vrWorldMoveActive() || vrWorldPathDrawing()
                 || vrWorldTargetSweepCount() > 0 || vr.boxHand >= 0)
             {
@@ -7036,7 +6279,7 @@ static void vrUpdateInput(XrTime time)
         if (attackDown && !vr.prevAttack && vr.attackGestureHand < 0
             && vr.selectGestureHand != VR_HAND_RIGHT
             && vr.contextGestureHand != VR_HAND_RIGHT
-            && !managerActive && !keysOpen && !wheelOwnsRight)
+            && !managerActive && !keysOpen)
         {
             vr.attackViaBack = FALSE;
             vr.attackGestureHand = VR_HAND_RIGHT;
@@ -7473,11 +6716,6 @@ static void vrReleaseInputCapture(void)
         }
     }
 
-    if (vr.wheelOpen)
-    {
-        vrWheelClose(FALSE);
-    }
-
     memset(vr.prevSelect, 0, sizeof(vr.prevSelect));
     memset(vr.prevContext, 0, sizeof(vr.prevContext));
     memset(vr.prevBack, 0, sizeof(vr.prevBack));
@@ -7910,6 +7148,17 @@ static void vrCreateEyeMsaa(void)
     }
     vr.eyeSamples = samples;
     SDL_Log("VR: eye anti-aliasing %dx MSAA", (int)samples);
+}
+
+/* PC VR 0.24: the tablet's Anti-aliasing setting, applied on the spot */
+static void vrEyeMsaaRebuild(void)
+{
+    if (vr.eyeFbo[0] == 0)
+    {
+        return;                         //eyes not set up yet: used when they are
+    }
+    vrDestroyEyeMsaa();
+    vrCreateEyeMsaa();
 }
 
 static void vrDestroyEyeTargets(void)
@@ -8424,7 +7673,7 @@ static void vrHandFinger(XrPosef const* pose, real32 const base[3], real32 scale
 static void vrDrawHand(uword hand, uword eye)
 {
     XrPosef const* pose = &vr.handPose[hand];
-    real32 const side = (hand == VR_HAND_RIGHT) ? 1.0f : -1.0f;
+    real32 const side = (vrPhys(hand) == VR_HAND_RIGHT) ? 1.0f : -1.0f;
     real32 eyePos[3];
     real32 rgb[3] = {0.45f, 0.85f, 1.0f};
     real32 up[3] = {0.0f, 1.0f, 0.0f};
@@ -8991,7 +8240,6 @@ bool32 vrInit(sdword width, sdword height)
     vr.ordersArmed = -1;
     vr.pointerHand = -1;
     vr.viewMode = VR_VIEW_TABLE;
-    vr.wheelPointSlot = -1;
     vr.tabletTab = VR_TAB_FLEET;
     vrTestInputInit();
     vrCardInit();
@@ -9280,6 +8528,23 @@ static void vrFrameInner(void)
     {
         return;
     }
+    /* PC VR 0.24: frame timing for the optional readout */
+    {
+        Uint64 now = SDL_GetPerformanceCounter();
+
+        if (vr.fpsLastCounter != 0)
+        {
+            real32 ms = (real32)((double)(now - vr.fpsLastCounter) * 1000.0
+                                 / (double)SDL_GetPerformanceFrequency());
+
+            vr.fpsFrameMs = vr.fpsFrameMs <= 0.0f ? ms : vr.fpsFrameMs * 0.92f + ms * 0.08f;
+        }
+        vr.fpsLastCounter = now;
+        if (frameState.predictedDisplayPeriod > 0)
+        {
+            vr.fpsTargetHz = (real32)(1.0e9 / (double)frameState.predictedDisplayPeriod);
+        }
+    }
 
     memset(&beginInfo, 0, sizeof(beginInfo));
     beginInfo.type = XR_TYPE_FRAME_BEGIN_INFO;
@@ -9334,7 +8599,6 @@ static void vrFrameInner(void)
         vrUpdateScreenPose(frameState.predictedDisplayTime);
         vrUpdateInput(frameState.predictedDisplayTime);
         vrUpdateCardPoses(frameState.predictedDisplayTime);
-        vrUpdateWheelPose(frameState.predictedDisplayTime);
         vrDrawManagerBorder();
         vrKeysDraw();
         vrDrawPausedBanner();

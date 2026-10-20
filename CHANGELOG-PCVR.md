@@ -2,9 +2,28 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.23"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.24"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.24 — settings for comfort and left-handed players
+- **Anti-aliasing** on the tablet's Settings tab: Off, 2x, 4x or 8x. It
+  changes straight away, no restart. (The `/vrMSAA` launch option still
+  sets the starting value the first time.)
+- **Frame rate** on the Settings tab: Shown puts a small readout at the
+  top left of your view - frames per second, milliseconds per frame and
+  the headset's refresh rate. Its border turns orange when the game can't
+  keep up with the headset.
+- **Main hand: Left** swaps the hands: the pointing laser, its trigger,
+  grip and stick (turn/zoom) move to the left controller, and the tablet,
+  the follow laser and gliding move to the right. The face buttons
+  (A/B/X/Y), the shoulder button and the d-pad stay where they are, since
+  they only exist on one controller. The button cards follow along.
+- The old command wheel's code is gone (it was already switched off in
+  0.16); nothing you see changes.
+- The package now includes the Homeworld source licence (LICENSE.txt) and
+  a licenses folder for SDL2, the OpenXR loader, jsoncpp and FFmpeg. The
+  README explains what the licence allows: personal, non-commercial use.
 
 ## 0.23 — solid holographic hands
 - **New hands**: solid, see-through "holographic" hands in place of the
