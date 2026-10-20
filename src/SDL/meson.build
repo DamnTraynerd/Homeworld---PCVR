@@ -21,6 +21,7 @@ src_sdl = files('avi.c',
                 'TitanInterfaceC.c',
                 'utility.c',
                 'vr.c',
+                'vrbloom.c',
                 'vrkeys.c',
                 'vrworld.c')
 

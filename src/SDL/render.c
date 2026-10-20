@@ -2648,6 +2648,9 @@ void rndMainViewRenderFunction(Camera *camera)
         {
             rndBackgroundRender(BG_RADIUS, camera, TRUE);
         }
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+        vrEyeBackgroundDone();                              //PC VR 0.25: bloom's backdrop copy
+#endif
 
         rndTextureEnvironment(RTE_Modulate);
         glEnable(GL_DEPTH_TEST);                            //re-enable depth test
@@ -2729,7 +2732,42 @@ void rndMainViewRenderFunction(Camera *camera)
                         }
                     }
                     vecAdd(to,spaceobj->posinfo.position,((Bullet *)spaceobj)->lengthvec);
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+                    {
+                        /* PC VR 0.25: a glowing halo and a core sized for
+                           the eye, as for effect tracers (Particle.c) */
+                        real32 lineScale = vrEyeLineScale();
+
+                        if (lineScale > 0.0f)
+                        {
+                            color c = ((Bullet *)spaceobj)->bulletColor;
+                            GLboolean depthWrite, blendOn = glIsEnabled(GL_BLEND);
+                            sdword wasAdditive = rndAdditiveBlends(TRUE);
+
+                            glGetBooleanv(GL_DEPTH_WRITEMASK, &depthWrite);
+                            glDepthMask(GL_FALSE);
+                            glEnable(GL_BLEND);
+                            glLineWidth(3.0f * lineScale);
+                            glBegin(GL_LINES);
+                            glColor4ub((GLubyte)(colRed(c) * 35 / 100), (GLubyte)(colGreen(c) * 35 / 100),
+                                       (GLubyte)(colBlue(c) * 35 / 100), 255);
+                            glVertex3fv((GLfloat*)&spaceobj->posinfo.position);
+                            glVertex3fv((GLfloat*)&to);
+                            glEnd();
+                            glDepthMask(depthWrite);
+                            if (!blendOn)
+                            {
+                                glDisable(GL_BLEND);
+                            }
+                            rndAdditiveBlends(wasAdditive);
+                            glLineWidth(lineScale);
+                        }
+                    }
+#endif
                     primLine3(&spaceobj->posinfo.position, &to, ((Bullet *)spaceobj)->bulletColor);
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+                    glLineWidth(1.0f);
+#endif
 dontdraw:
                     rndLightingEnable(TRUE);
                 }

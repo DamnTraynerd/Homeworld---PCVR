@@ -2,9 +2,23 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.24"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.25"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.25 — sharper tablet, glowing weapons, bloom
+- **Sharper tablet and button cards**: drawn at twice the resolution, so
+  edges, buttons and text are cleaner in the headset. (The text is still
+  the original game's font.) The Settings rows are a little tighter to fit
+  the new setting.
+- **Glowing weapon fire**: gunfire and tracers are drawn wider in the
+  headset, sized for its resolution, with a soft glow around each bolt, so
+  they no longer shrink to flickering hairlines.
+- **Glow (bloom)**: new on the Settings tab - Off, Low (the default) or
+  High. Engine glows, explosions, weapon fire and bright lights get a soft
+  halo. The nebula backgrounds are left alone, and the sensor view, the
+  pointers and your hands stay crisp. High costs the graphics card a little
+  more; turn it down if the frame-rate readout turns orange.
 
 ## 0.24 — settings for comfort and left-handed players
 - **Anti-aliasing** on the tablet's Settings tab: Off, 2x, 4x or 8x. It

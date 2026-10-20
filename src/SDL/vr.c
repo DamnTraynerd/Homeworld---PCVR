@@ -123,6 +123,7 @@
 #define VR_SHIPLIST_WIN_W        340
 #define VR_SHIPLIST_WIN_H        404
 #define VR_SHIPLIST_WIDTH        0.25f  /* a small tablet held in the left hand */
+#define VR_CARD_SS               2      /* PC VR 0.25: cards drawn at 2x for a sharper tablet */
 
 #define VR_HAND_LEFT   0
 #define VR_HAND_RIGHT  1
@@ -3088,8 +3089,8 @@ static bool32 vrCardSwapchain(sdword index)
         card->failed = TRUE;
         return FALSE;
     }
-    card->texWidth = card->winWidth * vr.width / MAIN_WindowWidth;
-    card->texHeight = card->winHeight * vr.height / MAIN_WindowHeight;
+    card->texWidth = card->winWidth * vr.width * VR_CARD_SS / MAIN_WindowWidth;
+    card->texHeight = card->winHeight * vr.height * VR_CARD_SS / MAIN_WindowHeight;
 
     memset(&createInfo, 0, sizeof(createInfo));
     createInfo.type = XR_TYPE_SWAPCHAIN_CREATE_INFO;
@@ -3729,7 +3730,8 @@ static void vrShipListLayout(vrcard const* card, bool32 draw)   /* Ships tab */
 #define VR_SET_MSAA        10   /* PC VR 0.24 */
 #define VR_SET_FPS         11
 #define VR_SET_HANDED      12
-#define VR_SET_COUNT       13
+#define VR_SET_BLOOM       13   /* PC VR 0.25 */
+#define VR_SET_COUNT       14
 
 typedef struct {
     char const* key;            /* in vrsettings.cfg */
@@ -3753,6 +3755,7 @@ static vrsettingdef const vrSettingDefs[VR_SET_COUNT] = {
     { "antialiasing","Anti-aliasing", 4, 2, { "Off", "2x", "4x", "8x" } },
     { "framerate",   "Frame rate",   2, 0, { "Hidden", "Shown" } },
     { "main_hand",   "Main hand",    2, 0, { "Right", "Left" } },
+    { "bloom",       "Glow (bloom)", 3, 1, { "Off", "Low", "High" } },
 };
 
 static sdword vrSettings[VR_SET_COUNT];
@@ -3942,7 +3945,7 @@ static void vrSettingsTabLayout(vrcard const* card, bool32 draw)
 
     for (i = 0; i < VR_SET_COUNT; i++)
     {
-        sdword y = VR_LIST_TOP + 2 + i * 27;     /* PC VR 0.24: 13 rows */
+        sdword y = VR_LIST_TOP + 2 + i * 25;     /* PC VR 0.25: 14 rows */
 
         if (draw)
         {
@@ -3951,14 +3954,14 @@ static void vrSettingsTabLayout(vrcard const* card, bool32 draw)
                       y + 5, colRGB(255, 205, 110),
                       (char*)vrSettingDefs[i].names[vrSettings[i]]);
         }
-        vrListAdd(VR_LI_SETTING_DOWN, 150, y, 180, y + 24, i, NULL);
-        vrListButton(150, y, 180, y + 24, "<", vr.listHover == vrListItemCount - 1, draw);
-        vrListAdd(VR_LI_SETTING_UP, 300, y, 330, y + 24, i, NULL);
-        vrListButton(300, y, 330, y + 24, ">", vr.listHover == vrListItemCount - 1, draw);
+        vrListAdd(VR_LI_SETTING_DOWN, 150, y, 180, y + 22, i, NULL);
+        vrListButton(150, y, 180, y + 22, "<", vr.listHover == vrListItemCount - 1, draw);
+        vrListAdd(VR_LI_SETTING_UP, 300, y, 330, y + 22, i, NULL);
+        vrListButton(300, y, 330, y + 22, ">", vr.listHover == vrListItemCount - 1, draw);
     }
     if (draw)
     {
-        fontPrint(12, VR_LIST_TOP + 4 + VR_SET_COUNT * 27, colRGB(150, 165, 180),
+        fontPrint(12, VR_LIST_TOP + 4 + VR_SET_COUNT * 25, colRGB(150, 165, 180),
                   "Saved automatically.");
     }
 }
@@ -4428,7 +4431,9 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
 /* PC VR 0.18: the off-screen buffer cards are drawn into */
 static void vrCardTarget(void)
 {
-    if (vr.cardTex != 0 && vr.cardFboW == vr.width && vr.cardFboH == vr.height)
+    sdword const fboW = vr.width * VR_CARD_SS, fboH = vr.height * VR_CARD_SS;
+
+    if (vr.cardTex != 0 && vr.cardFboW == fboW && vr.cardFboH == fboH)
     {
         return;
     }
@@ -4442,7 +4447,7 @@ static void vrCardTarget(void)
     }
     glPushAttrib(GL_TEXTURE_BIT);
     glBindTexture(GL_TEXTURE_2D, vr.cardTex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, vr.width, vr.height, 0, GL_RGBA,
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, fboW, fboH, 0, GL_RGBA,
                  GL_UNSIGNED_BYTE, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -4451,9 +4456,9 @@ static void vrCardTarget(void)
     vr.rawFramebufferTexture2D(VR_GL_DRAW_FRAMEBUFFER, VR_GL_COLOR_ATTACHMENT0,
                                GL_TEXTURE_2D, vr.cardTex, 0);
     vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, 0);
-    vr.cardFboW = vr.width;
-    vr.cardFboH = vr.height;
-    SDL_Log("VR: card buffer %dx%d (off-screen)", (int)vr.width, (int)vr.height);
+    vr.cardFboW = fboW;
+    vr.cardFboH = fboH;
+    SDL_Log("VR: card buffer %dx%d (off-screen, %dx)", (int)fboW, (int)fboH, VR_CARD_SS);
 }
 
 static void vrCardRender(sdword index, uint32_t imageIndex)
@@ -4483,13 +4488,15 @@ static void vrCardRender(sdword index, uint32_t imageIndex)
     vrCardTarget();
     vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, vr.cardFbo);
     vr.rawBindFramebuffer(VR_GL_READ_FRAMEBUFFER, vr.cardFbo);
-    glViewport(0, 0, vr.width, vr.height);
+    glViewport(0, 0, vr.width * VR_CARD_SS, vr.height * VR_CARD_SS);
 
     /* The game can leave a scissor rectangle on from its own interface (seen
        in 0.9: with ships selected, only the bottom of the ship list reached
        the headset). A scissor clips glBlitFramebuffer's destination too, so
        it cut every card down to whatever band of the window it covered. */
     glDisable(GL_SCISSOR_TEST);
+    primThicknessScale = (real32)VR_CARD_SS;   /* lines keep their look at 2x */
+    glLineWidth((GLfloat)VR_CARD_SS);
     primModeSet2();
     primRectSolid2(&rect, backdrop);
     primRectOutline2(&rect, 2, edge);
@@ -4533,6 +4540,8 @@ static void vrCardRender(sdword index, uint32_t imageIndex)
         }
     }
     fontMakeCurrent(previousFont);
+    primThicknessScale = 1.0f;
+    glLineWidth(1.0f);
     if (!wasPrimMode)
     {
         primModeClear2();
@@ -4558,12 +4567,12 @@ static void vrCardRender(sdword index, uint32_t imageIndex)
        anyway for cost reasons: the window stays single-sampled and these
        blits stay legal. */
     srcX1 = card->texWidth;
-    srcY0 = vr.height - card->texHeight;
+    srcY0 = vr.height * VR_CARD_SS - card->texHeight;
     vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, vr.blitFbo);
     vr.rawFramebufferTexture2D(VR_GL_DRAW_FRAMEBUFFER, VR_GL_COLOR_ATTACHMENT0,
                                GL_TEXTURE_2D, card->images[imageIndex].image, 0);
     vr.rawBindFramebuffer(VR_GL_READ_FRAMEBUFFER, vr.cardFbo);
-    vr.rawBlitFramebuffer(0, srcY0, srcX1, vr.height,
+    vr.rawBlitFramebuffer(0, srcY0, srcX1, vr.height * VR_CARD_SS,
                           0, 0, card->texWidth, card->texHeight,
                           VR_GL_COLOR_BUFFER_BIT, VR_GL_NEAREST);
     vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, 0);
@@ -6869,6 +6878,38 @@ real32 vrEyePixelsPerDegree(void)
     return ((real32)vr.eyeWidth / span) * (3.14159265f / 180.0f);
 }
 
+/* PC VR 0.25: how much wider than the engine's pixel widths lines should be
+   in the eye pass in progress, or 0 outside one. The engine's line widths
+   (weapon tracers, bullets) are in pixels picked for a ~10 pixels-per-degree
+   monitor; a headset eye has about twice that, so a 1-pixel tracer becomes
+   a hair-thin line that shimmers. */
+/* PC VR 0.25: called by the renderer once the backdrop is drawn, so bloom
+   can tell the battle from the sky */
+void vrEyeBackgroundDone(void)
+{
+#ifndef HW_VR_GL4ES
+    if (vr.eyeActive && vr.eyeDirect && vrSettings[VR_SET_BLOOM] > 0 && !smSensorsActive
+        && vr.debugEye >= 0 && vr.debugEye < VR_EYE_COUNT)
+    {
+        sdword eye = vr.debugEye;
+
+        vrBloomCaptureBackground(vr.eyeSamples > 1 ? vr.eyeMsaaFbo[eye] : vr.eyeFbo[eye],
+                                 vr.eyeWidth, vr.eyeHeight, (unsigned int)vr.colorFormat);
+    }
+#endif
+}
+
+real32 vrEyeLineScale(void)
+{
+    real32 scale = vrEyePixelsPerDegree() / 10.0f;
+
+    if (!(scale > 0.0f))
+    {
+        return 0.0f;
+    }
+    return scale < 1.0f ? 1.0f : (scale > 3.0f ? 3.0f : scale);
+}
+
 void vrEyeApplyView(void)
 {
     if (vr.eyeActive && !vr.eyeViewSuspended)
@@ -8130,6 +8171,29 @@ static bool32 vrRenderEyes(XrTime displayTime)
 
         vr.eyeActive = TRUE;
         rndMainViewRenderFunction(mrCamera);
+#ifndef HW_VR_GL4ES
+        /* PC VR 0.25: glow around the bright parts of the battle - before
+           the pointers, rings and hands, which should stay crisp */
+        if (vr.eyeDirect && vrSettings[VR_SET_BLOOM] > 0 && !smSensorsActive)
+        {
+            unsigned int target = vr.eyeFbo[eye];
+
+            if (vr.eyeSamples > 1)
+            {
+                vr.rawBindFramebuffer(VR_GL_READ_FRAMEBUFFER, vr.eyeMsaaFbo[eye]);
+                vr.rawBindFramebuffer(VR_GL_DRAW_FRAMEBUFFER, vr.eyeFbo[eye]);
+                vr.rawBlitFramebuffer(0, 0, vr.eyeWidth, vr.eyeHeight,
+                                      0, 0, vr.eyeWidth, vr.eyeHeight,
+                                      VR_GL_COLOR_BUFFER_BIT, VR_GL_NEAREST);
+                target = vr.eyeMsaaFbo[eye];
+            }
+            if (!vrBloomApply(vr.eyeImages[eye][imageIndex].image, vr.eyeWidth,
+                              vr.eyeHeight, target, vrSettings[VR_SET_BLOOM]))
+            {
+                vr.rawBindFramebuffer(VR_GL_FRAMEBUFFER, target);
+            }
+        }
+#endif
         vrWorldDrawOverlays();                              //rays, rings, move disc
         vr.eyePose[eye] = views[eye].pose;
         vrDrawRoomOverlays(eye);                            //hands, floor, table rim

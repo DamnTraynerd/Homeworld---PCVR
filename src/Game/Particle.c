@@ -1493,12 +1493,22 @@ udword partRenderMeshSystem(udword n, particle *p, udword flags, trhandle tex, m
     Outputs     :
     Return      : number of live particles; kill the system if 0
 ----------------------------------------------------------------------------*/
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+real32 vrEyeLineScale(void);
+#endif
+
 udword partRenderLineSystem(udword n, particle *p, udword flags)
 {
     udword i, hits;
     vector pos;
     bool32 texEnabled, lightEnabled;
     bool32 alpha = FALSE;
+    real32 lineScale = 0.0f;                    /* PC VR 0.25: 0 = flat, as before */
+    sdword pass;
+
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+    lineScale = vrEyeLineScale();
+#endif
 
     if (bitTest(flags, PART_ALPHA))
     {
@@ -1530,9 +1540,6 @@ udword partRenderLineSystem(udword n, particle *p, udword flags)
             rndAdditiveBlends(FALSE);
         }
 
-        glLineWidth(p->scale);
-        glBegin(GL_LINES);
-
         pos = p->position;
         if (bitTest(flags, PART_WORLDSPACE))
         {
@@ -1563,23 +1570,57 @@ udword partRenderLineSystem(udword n, particle *p, udword flags)
             vecAddTo(pos, rv);
         }
 
-        if (alpha)
+        /* PC VR 0.25: in the headset, a soft additive halo three times the
+           width under a core sized to the eye's resolution, so tracers read
+           as glowing bolts rather than hair-thin lines. Flat: one pass, as
+           the engine always drew them. */
+        for (pass = (lineScale > 0.0f) ? 0 : 1; pass < 2; pass++)
         {
-            glColor4f(p->icolor[0], p->icolor[1], p->icolor[2], p->icolor[3]);
-            glVertex3f(p->position.x, p->position.y, p->position.z);
-            glColor4f(p->icolor[0], p->icolor[1], p->icolor[2], p->icolor[3]);
-            glVertex3f(pos.x, pos.y, pos.z);
-        }
-        else
-        {
-            glColor3f(p->icolor[0], p->icolor[1], p->icolor[2]);
-            glVertex3f(p->position.x, p->position.y, p->position.z);
-            glColor3f(p->icolor[0], p->icolor[1], p->icolor[2]);
-            glVertex3f(pos.x, pos.y, pos.z);
-        }
+            if (pass == 0)
+            {
+                real32 const k = 0.35f;
+                real32 const a = alpha ? p->icolor[3] : 1.0f;
 
-        glEnd();
+                GLboolean depthWrite;
+
+                glGetBooleanv(GL_DEPTH_WRITEMASK, &depthWrite);
+                glDepthMask(GL_FALSE);          /* the halo must not hide its core */
+                glEnable(GL_BLEND);
+                rndAdditiveBlends(TRUE);
+                glLineWidth(p->scale * lineScale * 3.0f);
+                glBegin(GL_LINES);
+                glColor4f(p->icolor[0] * k, p->icolor[1] * k, p->icolor[2] * k, a);
+                glVertex3f(p->position.x, p->position.y, p->position.z);
+                glVertex3f(pos.x, pos.y, pos.z);
+                glEnd();
+                glDepthMask(depthWrite);
+                if (!alpha)
+                {
+                    glDisable(GL_BLEND);
+                }
+                rndAdditiveBlends(bitTest(p->flags, PART_ADDITIVE) ? TRUE : FALSE);
+                continue;
+            }
+            glLineWidth(lineScale > 0.0f ? p->scale * lineScale : p->scale);
+            glBegin(GL_LINES);
+            if (alpha)
+            {
+                glColor4f(p->icolor[0], p->icolor[1], p->icolor[2], p->icolor[3]);
+                glVertex3f(p->position.x, p->position.y, p->position.z);
+                glColor4f(p->icolor[0], p->icolor[1], p->icolor[2], p->icolor[3]);
+                glVertex3f(pos.x, pos.y, pos.z);
+            }
+            else
+            {
+                glColor3f(p->icolor[0], p->icolor[1], p->icolor[2]);
+                glVertex3f(p->position.x, p->position.y, p->position.z);
+                glColor3f(p->icolor[0], p->icolor[1], p->icolor[2]);
+                glVertex3f(pos.x, pos.y, pos.z);
+            }
+            glEnd();
+        }
     }
+    glLineWidth(1.0f);
 
     if (alpha)
     {

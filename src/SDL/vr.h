@@ -64,6 +64,10 @@ bool32 vrLodCountingPass(void);
 
 /* Pixels per degree at the centre of the current eye pass, or 0 outside one. */
 real32 vrEyePixelsPerDegree(void);
+real32 vrEyeLineScale(void);
+bool32 vrBloomApply(unsigned int srcTex, int w, int h, unsigned int dstFbo, int level);
+void vrBloomCaptureBackground(unsigned int srcFbo, int w, int h, unsigned int format);
+void vrEyeBackgroundDone(void);
 
 #ifndef HW_VR_GL4ES
 /* PC VR: MSAA sample count for the eye renders (default 4, 0 = off). Read
