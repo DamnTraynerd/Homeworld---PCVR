@@ -72,6 +72,11 @@ sdword vrEyeLightingMode(void);
 bool32 vrLitBegin(void);
 void vrLitMaterial(void);
 void vrLitEnd(void);
+bool32 vrLitOutlineBegin(void);          /* cel-test */
+void vrLitOutlineEnd(void);
+bool32 vrCelFlatTextures(void);
+bool32 vrCelOutlines(void);
+real32 vrCelOutlineWidth(void);
 void vrLitShipMatrix(real32 const* world);
 void vrLitEyeBegin(void);
 void vrShadowRender(real32 const center[3], real32 radius);

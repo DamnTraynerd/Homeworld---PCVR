@@ -3759,7 +3759,7 @@ static vrsettingdef const vrSettingDefs[VR_SET_COUNT] = {
     { "framerate",   "Frame rate",   2, 0, { "Hidden", "Shown" } },
     { "main_hand",   "Main hand",    2, 0, { "Right", "Left" } },
     { "bloom",       "Glow (bloom)", 3, 1, { "Off", "Low", "High" } },
-    { "lighting",    "Hull lighting", 3, 2, { "Classic", "Smooth", "Shadows" } },
+    { "lighting",    "Hull lighting", 4, 2, { "Classic", "Smooth", "Shadows", "Cel" } },
     { "textures",    "Textures",     2, 1, { "Original", "HD" } },
 };
 
@@ -6893,11 +6893,54 @@ real32 vrEyePixelsPerDegree(void)
    classic (or not in an eye pass), 1 smooth, 2 smooth with shadows */
 sdword vrEyeLightingMode(void)
 {
-    if (!vr.eyeActive || smSensorsActive)
+    /* cel-test aid: HW_TEST_FLATLIT=<0-3> applies a lighting mode to the
+       flat (monitor) picture when no headset is running, for screenshots */
+    static int flat = -2;
+
+    if (flat == -2)
+    {
+        char const* v = getenv("HW_TEST_FLATLIT");
+
+        flat = v != NULL ? atoi(v) : -1;
+    }
+    if (smSensorsActive)
     {
         return 0;
     }
+    if (!vr.eyeActive)
+    {
+        return (!vrActive() && flat >= 0) ? flat : 0;
+    }
     return vrSettings[VR_SET_LIGHTING];
+}
+
+/* cel-test: variants for comparing looks - HW_TEST_CEL_FLAT=1 also flattens
+   the painted texture detail; HW_TEST_CEL_NOLINES=1 drops the ink outlines */
+bool32 vrCelFlatTextures(void)
+{
+    static int v = -1;
+
+    if (v < 0)
+    {
+        v = getenv("HW_TEST_CEL_FLAT") != NULL ? 1 : 0;
+    }
+    return v;
+}
+
+bool32 vrCelOutlines(void)
+{
+    static int v = -1;
+
+    if (v < 0)
+    {
+        v = getenv("HW_TEST_CEL_NOLINES") != NULL ? 0 : 1;
+    }
+    return v;
+}
+
+real32 vrCelOutlineWidth(void)
+{
+    return vr.eyeActive ? 2.5f : 1.5f;
 }
 
 /* PC VR 0.25: called by the renderer once the backdrop is drawn, so bloom

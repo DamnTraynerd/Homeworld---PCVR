@@ -53,6 +53,7 @@ typedef void (APIENTRY *vlUseProgram_t)(unsigned int program);
 typedef int (APIENTRY *vlGetUniformLocation_t)(unsigned int program, char const* name);
 typedef void (APIENTRY *vlUniform1i_t)(int loc, int v);
 typedef void (APIENTRY *vlUniform1f_t)(int loc, float v);
+typedef void (APIENTRY *vlUniform2f_t)(int loc, float a, float b);
 typedef void (APIENTRY *vlUniform3f_t)(int loc, float a, float b, float c);
 typedef void (APIENTRY *vlUniform4f_t)(int loc, float a, float b, float c, float d);
 typedef void (APIENTRY *vlUniformMatrix4fv_t)(int loc, int count, unsigned char transpose, float const* m);
@@ -98,6 +99,7 @@ static struct
     vlGetUniformLocation_t GetUniformLocation;
     vlUniform1i_t Uniform1i;
     vlUniform1f_t Uniform1f;
+    vlUniform2f_t Uniform2f;
     vlUniform3f_t Uniform3f;
     vlUniform4f_t Uniform4f;
     vlUniformMatrix4fv_t UniformMatrix4fv;
@@ -110,6 +112,10 @@ static struct
     unsigned int program;
     int uTex, uUseTex, uReplace, uBase, uDir0, uDir1, uDiff0, uDiff1, uDock;
     int uSpec, uFog, uShadowMap, uShadowOn, uShadowMat, uShadowTexel, uDebug;
+    int uCel;                       /* cel-test: 0 off, 1 bands, 2 bands + flat textures */
+    unsigned int outline;           /* cel-test: ink outline program */
+    int uOutWidth, uOutViewport, uOutInk, uOutFog;
+    bool32 outlineOk;
 
     bool32 inUse;                   /* program bound for the current object */
 
@@ -142,7 +148,7 @@ static char const* const vlVertex =
 static char const* const vlFragment =
     "uniform sampler2D tex; uniform int useTex; uniform int replace;\n"
     "uniform vec4 base; uniform vec3 dir0; uniform vec3 dir1; uniform vec3 diff0; uniform vec3 diff1;\n"
-    "uniform vec4 dock; uniform float spec; uniform int fogOn; uniform int debugShadow;\n"
+    "uniform vec4 dock; uniform float spec; uniform int fogOn; uniform int debugShadow; uniform int cel;\n"
     "uniform sampler2DShadow shadowMap; uniform int shadowOn; uniform float shadowTexel;\n"
     "varying vec3 n; varying vec3 v; varying vec3 eye; varying vec4 sc; varying float fogz;\n"
     "float lit(float ndl) {\n"
@@ -160,6 +166,9 @@ static char const* const vlFragment =
     "}\n"
     "void main() {\n"
     "  vec4 t = (useTex != 0) ? texture2D(tex, gl_TexCoord[0].st) : vec4(1.0);\n"
+    /* cel-test 2: flatten painted detail toward the texture's broad colours
+       (a heavily blurred mip level), keeping alpha */
+    "  if (cel == 2 && useTex != 0) { vec3 b = texture2D(tex, gl_TexCoord[0].st, 4.0).rgb; t.rgb = mix(t.rgb, b, 0.7); }\n"
     "  vec4 o;\n"
     "  if (useTex != 0 && replace != 0) {\n"
     "    o = t;\n"
@@ -167,13 +176,26 @@ static char const* const vlFragment =
     "    vec3 N = normalize(n);\n"
     "    float n0 = dot(N, dir0);\n"
     "    float sh = (n0 > 0.0) ? lit(n0) : 1.0;\n"
-    "    vec3 c = base.rgb + sh * max(n0, 0.0) * diff0 + max(dot(N, dir1), 0.0) * diff1;\n"
+    "    vec3 c;\n"
+    "    if (cel != 0) {\n"
+    /* cel-test: light snapped to three bands - shadow, mid, lit - with a
+       one-step soft edge so the band lines don't crawl; shadows land in the
+       dark band; the fill light is a single on/off band */
+    "      float d0 = sh * max(n0, 0.0);\n"
+    "      float q0 = 0.5 * smoothstep(0.10, 0.14, d0) + 0.5 * smoothstep(0.50, 0.54, d0);\n"
+    "      float q1 = 0.6 * smoothstep(0.25, 0.29, max(dot(N, dir1), 0.0));\n"
+    "      c = base.rgb + q0 * diff0 + q1 * diff1;\n"
+    "    } else {\n"
+    "      c = base.rgb + sh * max(n0, 0.0) * diff0 + max(dot(N, dir1), 0.0) * diff1;\n"
+    "    }\n"
     "    if (dock.a != 0.0) { c = c * min(1.1 - dock.a, 1.0) + dock.a * dock.rgb; }\n"
     "    c = min(c, vec3(1.0));\n"
     "    o = t * vec4(c, base.a);\n"
     "    if (n0 > 0.0 && spec > 0.0) {\n"
     "      vec3 H = normalize(dir0 + normalize(eye - v));\n"
-    "      o.rgb += sh * spec * pow(max(dot(N, H), 0.0), 24.0) * diff0;\n"
+    "      float hl = pow(max(dot(N, H), 0.0), 24.0);\n"
+    "      if (cel != 0) hl = 1.6 * smoothstep(0.45, 0.5, hl);\n"
+    "      o.rgb += sh * spec * hl * diff0;\n"
     "    }\n"
     "  }\n"
     "  if (debugShadow != 0 && useTex + replace < 2) { vec3 N = normalize(n); float d0 = dot(N, dir0); if (d0 > 0.0) o.rgb = mix(vec3(0.0, 0.3, 1.0), vec3(1.0, 1.0, 0.0), lit(d0)); }\n"
@@ -182,6 +204,36 @@ static char const* const vlFragment =
     "    o.rgb = mix(gl_Fog.color.rgb, o.rgb, f);\n"
     "  }\n"
     "  gl_FragColor = o;\n"
+    "}\n";
+
+/*----------------------------------------------------------------------------
+    cel-test: ink outlines. Each hull is drawn a second time with only its
+    back faces, every vertex pushed out along its normal by a fixed number
+    of screen pixels (in clip space, so the line keeps its width at any
+    zoom), in near-black. Where the hull itself is in front, the depth test
+    hides it; around the silhouette it shows as an ink line.
+----------------------------------------------------------------------------*/
+static char const* const vlOutlineVertex =
+    "uniform float width; uniform vec2 viewport;\n"
+    "varying float fogz;\n"
+    "void main() {\n"
+    "  vec4 ev = gl_ModelViewMatrix * gl_Vertex;\n"
+    "  vec4 p = gl_ProjectionMatrix * ev;\n"
+    "  vec3 en = gl_NormalMatrix * gl_Normal;\n"
+    "  vec2 d = (gl_ProjectionMatrix * vec4(en, 0.0)).xy;\n"
+    "  float l = length(d);\n"
+    "  if (l > 1e-6) p.xy += (d / l) * (width * 2.0 / viewport) * p.w;\n"
+    "  fogz = abs(ev.z);\n"
+    "  gl_Position = p;\n"
+    "}\n";
+
+static char const* const vlOutlineFragment =
+    "uniform vec3 ink; uniform int fogOn;\n"
+    "varying float fogz;\n"
+    "void main() {\n"
+    "  vec3 o = ink;\n"
+    "  if (fogOn != 0) { float f = clamp((gl_Fog.end - fogz) * gl_Fog.scale, 0.0, 1.0); o = mix(gl_Fog.color.rgb, o, f); }\n"
+    "  gl_FragColor = vec4(o, 1.0);\n"
     "}\n";
 
 static unsigned int vlCompile(unsigned int type, char const* text)
@@ -220,7 +272,7 @@ static bool32 vlInit(void)
           && VL_LOAD(GetShaderiv) && VL_LOAD(GetShaderInfoLog) && VL_LOAD(CreateProgram)
           && VL_LOAD(AttachShader) && VL_LOAD(LinkProgram) && VL_LOAD(GetProgramiv)
           && VL_LOAD(GetProgramInfoLog) && VL_LOAD(UseProgram) && VL_LOAD(GetUniformLocation)
-          && VL_LOAD(Uniform1i) && VL_LOAD(Uniform1f) && VL_LOAD(Uniform3f) && VL_LOAD(Uniform4f)
+          && VL_LOAD(Uniform1i) && VL_LOAD(Uniform1f) && VL_LOAD(Uniform2f) && VL_LOAD(Uniform3f) && VL_LOAD(Uniform4f)
           && VL_LOAD(UniformMatrix4fv) && VL_LOAD(GenFramebuffers) && VL_LOAD(BindFramebuffer)
           && VL_LOAD(FramebufferTexture2D) && VL_LOAD(CheckFramebufferStatus)
           && VL_LOAD(ActiveTexture)))
@@ -264,6 +316,27 @@ static bool32 vlInit(void)
     vl.uShadowMat = vl.GetUniformLocation(vl.program, "shadowMat");
     vl.uShadowTexel = vl.GetUniformLocation(vl.program, "shadowTexel");
     vl.uDebug = vl.GetUniformLocation(vl.program, "debugShadow");
+    vl.uCel = vl.GetUniformLocation(vl.program, "cel");
+    /* cel-test: the outline program (optional - cel bands work without it) */
+    vs = vlCompile(VL_VERTEX_SHADER, vlOutlineVertex);
+    fs = vlCompile(VL_FRAGMENT_SHADER, vlOutlineFragment);
+    if (vs != 0 && fs != 0)
+    {
+        vl.outline = vl.CreateProgram();
+        vl.AttachShader(vl.outline, vs);
+        vl.AttachShader(vl.outline, fs);
+        vl.LinkProgram(vl.outline);
+        status = 0;
+        vl.GetProgramiv(vl.outline, VL_LINK_STATUS, &status);
+        if (status)
+        {
+            vl.uOutWidth = vl.GetUniformLocation(vl.outline, "width");
+            vl.uOutViewport = vl.GetUniformLocation(vl.outline, "viewport");
+            vl.uOutInk = vl.GetUniformLocation(vl.outline, "ink");
+            vl.uOutFog = vl.GetUniformLocation(vl.outline, "fogOn");
+            vl.outlineOk = TRUE;
+        }
+    }
     vl.ok = TRUE;
     SDL_Log("VR: smooth hull lighting ready");
     return TRUE;
@@ -352,6 +425,7 @@ bool32 vrLitBegin(void)
         vl.Uniform1i(vl.uShadowOn, 0);
     }
     vl.Uniform1f(vl.uSpec, 0.22f);
+    vl.Uniform1i(vl.uCel, mode >= 3 ? (vrCelFlatTextures() ? 2 : 1) : 0);
     /* test aid: HW_VR_TEST_SHADOWS=1 paints lit faces yellow, shadowed blue */
     {
         static int debug = -1;
@@ -393,6 +467,48 @@ void vrLitEnd(void)
     {
         vl.UseProgram(0);
         vl.inUse = FALSE;
+    }
+}
+
+/*-----------------------------------------------------------------------------
+    Name        : vrLitOutlineBegin / vrLitOutlineEnd
+    Description : cel-test - set up the ink outline pass for the hull just
+                  drawn (back faces only, pushed out along the normals).
+                  Returns FALSE when outlines aren't wanted; then don't draw
+                  or call vrLitOutlineEnd.
+----------------------------------------------------------------------------*/
+static GLboolean vlOutlineCullWas;
+static GLint vlOutlineCullFaceWas;
+
+bool32 vrLitOutlineBegin(void)
+{
+    GLint viewport[4];
+
+    if (vrEyeLightingMode() < 3 || !vl.ok || !vl.outlineOk || !vrCelOutlines())
+    {
+        return FALSE;
+    }
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    vlOutlineCullWas = glIsEnabled(GL_CULL_FACE);
+    glGetIntegerv(GL_CULL_FACE_MODE, &vlOutlineCullFaceWas);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_FRONT);
+    vl.UseProgram(vl.outline);
+    /* about 1.5 px on a monitor, scaled up for the headset's denser pixels */
+    vl.Uniform1f(vl.uOutWidth, vrCelOutlineWidth());
+    vl.Uniform2f(vl.uOutViewport, (real32)viewport[2], (real32)viewport[3]);
+    vl.Uniform3f(vl.uOutInk, 0.035f, 0.04f, 0.055f);
+    vl.Uniform1i(vl.uOutFog, glIsEnabled(GL_FOG) ? 1 : 0);
+    return TRUE;
+}
+
+void vrLitOutlineEnd(void)
+{
+    vl.UseProgram(0);
+    glCullFace((GLenum)vlOutlineCullFaceWas);
+    if (!vlOutlineCullWas)
+    {
+        glDisable(GL_CULL_FACE);
     }
 }
 

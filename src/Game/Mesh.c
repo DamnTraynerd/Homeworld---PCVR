@@ -2276,13 +2276,37 @@ void meshObjectRenderLit(polygonobject *object, materialentry *materials, sdword
     }
     glEnd();                                            //done drawing these triangles
 
-    meshDisableVertexArrays();
 #if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
     if (perPixel)
     {
         vrLitEnd();
+        /* cel-test: ink outline - the hull's back faces again, pushed out
+           along smooth normals where the mesh has them */
+        if (!bFade && vrLitOutlineBegin())
+        {
+            polygon = object->pPolygonList;
+            glBegin(GL_TRIANGLES);
+            for (iPoly = 0; iPoly < object->nPolygons; iPoly++, polygon++)
+            {
+                uword iv[3];
+                sdword k;
+
+                iv[0] = polygon->iV0; iv[1] = polygon->iV1; iv[2] = polygon->iV2;
+                for (k = 0; k < 3; k++)
+                {
+                    uword in = vertexList[iv[k]].iVertexNormal;
+
+                    normal = (in != UWORD_Max) ? &normalList[in] : &normalList[polygon->iFaceNormal];
+                    glNormal3f(normal->x, normal->y, normal->z);
+                    glArrayElement(iv[k]);
+                }
+            }
+            glEnd();
+            vrLitOutlineEnd();
+        }
     }
 #endif
+    meshDisableVertexArrays();
 
     glShadeModel(GL_SMOOTH);
     if (!usingShader) glLightModelf(GL_LIGHT_MODEL_TWO_SIDE, GL_FALSE);
