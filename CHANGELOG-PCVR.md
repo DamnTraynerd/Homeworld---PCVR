@@ -2,9 +2,23 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.26"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.27"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.27 — HD textures
+- **HD textures**: every ship, derelict, asteroid and trader texture
+  (2,422 of them) has an upscaled copy at 4x the original resolution, made
+  with the Real-ESRGAN "General v3" model at half denoise, which keeps the
+  original weathering and markings. Team colours are applied to the HD
+  copies exactly as to the originals. They live in the new HD folder
+  (HD\hd_00.pak ... hd_17.pak, about 300 MB).
+- New on the Settings tab: **Textures** - Original or HD (the default).
+  Both sets stay loaded, so switching is instant: flip it while looking at
+  a ship to compare. Without the HD folder the game simply uses the
+  originals.
+- Fixed a memory leak: every texture the 64-bit build loaded kept a second
+  copy of its file in memory for the rest of the mission.
 
 ## 0.26 — smoother hull lighting and ship shadows
 - **Smooth hull lighting**: ships are now lit per pixel in the headset

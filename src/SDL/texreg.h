@@ -361,6 +361,8 @@ void trTextureDeleteAllUnregistered(void);
 
 //clear the current texture
 void trClearCurrent(void);
+void trHDTexturesSet(bool32 on);              /* PC VR 0.27 */
+extern bool32 trHDTexturesOn;
 
 //make a given texture current for rendering
 void trMakeCurrent(trhandle handle);

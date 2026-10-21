@@ -239,6 +239,7 @@ extern SDL_Window *sdlwindow;
 #include "ShipSelect.h"
 #include "HorseRace.h"
 #include "Universe.h"
+#include "texreg.h"
 extern void rndMainViewRenderFunction(Camera *camera);
 extern Camera *mrCamera;
 extern bool32 gameIsRunning;
@@ -3732,7 +3733,8 @@ static void vrShipListLayout(vrcard const* card, bool32 draw)   /* Ships tab */
 #define VR_SET_HANDED      12
 #define VR_SET_BLOOM       13   /* PC VR 0.25 */
 #define VR_SET_LIGHTING    14   /* PC VR 0.26 */
-#define VR_SET_COUNT       15
+#define VR_SET_TEXTURES    15   /* PC VR 0.27 */
+#define VR_SET_COUNT       16
 
 typedef struct {
     char const* key;            /* in vrsettings.cfg */
@@ -3758,6 +3760,7 @@ static vrsettingdef const vrSettingDefs[VR_SET_COUNT] = {
     { "main_hand",   "Main hand",    2, 0, { "Right", "Left" } },
     { "bloom",       "Glow (bloom)", 3, 1, { "Off", "Low", "High" } },
     { "lighting",    "Hull lighting", 3, 2, { "Classic", "Smooth", "Shadows" } },
+    { "textures",    "Textures",     2, 1, { "Original", "HD" } },
 };
 
 static sdword vrSettings[VR_SET_COUNT];
@@ -3798,6 +3801,7 @@ static void vrSettingsApply(void)
     vr.panelHidden = vrSettings[VR_SET_HUD] == 1;
     vrHapticsLevel = vrSettings[VR_SET_HAPTICS];
     vrLeftHanded = vrSettings[VR_SET_HANDED] == 1;
+    trHDTexturesSet(vrSettings[VR_SET_TEXTURES] == 1);   /* PC VR 0.27: instant */
 #ifndef HW_VR_GL4ES
     {
         static sdword const samples[4] = {0, 2, 4, 8};
@@ -3947,7 +3951,7 @@ static void vrSettingsTabLayout(vrcard const* card, bool32 draw)
 
     for (i = 0; i < VR_SET_COUNT; i++)
     {
-        sdword y = VR_LIST_TOP + 2 + i * 23;     /* PC VR 0.26: 15 rows */
+        sdword y = VR_LIST_TOP + 2 + i * 22;     /* PC VR 0.27: 16 rows */
 
         if (draw)
         {
@@ -3963,7 +3967,7 @@ static void vrSettingsTabLayout(vrcard const* card, bool32 draw)
     }
     if (draw)
     {
-        fontPrint(12, VR_LIST_TOP + 3 + VR_SET_COUNT * 23, colRGB(150, 165, 180),
+        fontPrint(12, VR_LIST_TOP + 3 + VR_SET_COUNT * 22, colRGB(150, 165, 180),
                   "Saved automatically.");
     }
 }

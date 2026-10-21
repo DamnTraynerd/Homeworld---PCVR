@@ -10,7 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <SDL2/SDL.h>
 #include "Debug.h"
+#include "stb_image.h"       /* PC VR 0.27: HD packs */
 #include "Memory.h"
 #include "Twiddle.h"
 #include "prim2d.h"
@@ -125,6 +127,22 @@ sdword trNoPalMaxBytes = 20 * 1024 * 1024;
 =============================================================================*/
 
 void trNoPalReadjustWithoutPending(void);
+
+/*-----------------------------------------------------------------------------
+    PC VR 0.27: HD textures. When a texture has an upscaled copy in the HD
+    packs next to the game (HD\hd_NN.pak, see trHDPacksOpen), it is loaded
+    alongside the
+    original and kept in video memory, one GL texture per team colour scheme.
+    trMakeCurrent binds whichever set trHDTexturesOn asks for, so the tablet's
+    Textures setting switches instantly. Textures without an HD copy, and every
+    texture when the HD folder is missing, behave exactly as before.
+----------------------------------------------------------------------------*/
+bool32 trHDTexturesOn = TRUE;
+static udword *trHDHandles[TR_RegistrySize];     /* NULL: no HD copy */
+static sbyte trHDHandleCount[TR_RegistrySize];
+static sdword trHDLoaded = 0;                    /* textures with an HD copy */
+static sdword trHDFolder = -1;                   /* -1 unknown, 0 absent, 1 present */
+static void trHDDelete(sdword index);
 
 /*-----------------------------------------------------------------------------
     Name        : trAnisotropy
@@ -289,6 +307,8 @@ void trInternalTexturesDelete(trhandle handle)
     sdword index;
 
     udword *handles;
+
+    trHDDelete(trIndex(handle));                    //PC VR 0.27: and the HD copy
 
     dbgAssertOrIgnore(!trPending(trIndex(handle)));                 //make sure it has internal textures
     //sharing handled
@@ -1598,6 +1618,7 @@ lifheader *trLIFFileLoad(char *fileName, udword flags)
     lifheader *oldHeader;
     loadLength = fileLoadAlloc(fileName, (void**)&oldHeader, flags);             //load in the .LiF file
     newHeader = tr64LifAdjustLoad((lifheader_disk *)oldHeader, loadLength);
+    memFree(oldHeader);                             //PC VR 0.27: was leaked on every load
 #else
     fileLoadAlloc(fileName, (void**)&newHeader, flags);             //load in the .LiF file
 #endif
@@ -1858,6 +1879,280 @@ void trBufferColorRGB(color *dest, color *source,
     Note        : This function works for indexed and RGB mode textures.
                     See notice in comment block of trMakeCurrent for more detail.
 ----------------------------------------------------------------------------*/
+/*-----------------------------------------------------------------------------
+    Name        : trHDDelete
+    Description : PC VR 0.27 - free the HD copy of a registry entry, if any
+----------------------------------------------------------------------------*/
+static void trHDDelete(sdword index)
+{
+    sdword i;
+
+    if (index < 0 || index >= TR_RegistrySize || trHDHandles[index] == NULL)
+    {
+        return;
+    }
+    for (i = 0; i < trHDHandleCount[index]; i++)
+    {
+        if (trHDHandles[index][i] != TR_InvalidInternalHandle)
+        {
+            glDeleteTextures(1, (GLuint*)&trHDHandles[index][i]);
+        }
+    }
+    memFree(trHDHandles[index]);
+    trHDHandles[index] = NULL;
+    trHDHandleCount[index] = 0;
+    trHDLoaded--;
+}
+
+/*-----------------------------------------------------------------------------
+    Name        : trHDTexturesSet
+    Description : PC VR 0.27 - choose original or HD textures; takes effect
+                  on the next bind, so the switch is instant
+----------------------------------------------------------------------------*/
+void trHDTexturesSet(bool32 on)
+{
+    on = on ? TRUE : FALSE;
+    if (on != trHDTexturesOn)
+    {
+        trHDTexturesOn = on;
+        trClearCurrent();
+        SDL_Log("Textures: %s (%d with an HD copy loaded)", on ? "HD" : "original", (int)trHDLoaded);
+    }
+}
+
+/*-----------------------------------------------------------------------------
+    PC VR 0.27: the HD packs. HD\hd_00.pak, hd_01.pak ... each hold PNG
+    images: per texture an RGBA colour image (4x the original) and, for
+    team-coloured textures, an RGB image whose red and green channels are
+    the base and stripe team-colour masks. Pack layout (little endian):
+        "HWHDPAK1", udword count, then per entry:
+        uword nameLength, name (lower case, '/' separators, as in the .big),
+        udword flags (the original's LiF flags), udword colourOffset,
+        udword colourLength, udword teamOffset, udword teamLength (0 if none)
+    Offsets are from the start of that pack.
+----------------------------------------------------------------------------*/
+#define TR_HD_MAX_PACKS 64
+typedef struct
+{
+    char *name;
+    udword flags, colourOffset, colourLength, teamOffset, teamLength;
+    sdword pack;
+} trhdentry;
+
+static FILE *trHDPack[TR_HD_MAX_PACKS];
+static trhdentry *trHDEntries = NULL;
+static sdword trHDEntryCount = 0;
+
+static int trHDEntryCompare(const void *a, const void *b)
+{
+    return strcmp(((trhdentry const *)a)->name, ((trhdentry const *)b)->name);
+}
+
+static void trHDNameNormalise(char *dest, char const *src, size_t size)
+{
+    size_t i;
+
+    for (i = 0; i + 1 < size && src[i] != 0; i++)
+    {
+        char c = src[i] == '\\' ? '/' : src[i];
+        dest[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+    }
+    dest[i] = 0;
+}
+
+static udword trHDReadU32(ubyte const *p)
+{
+    return (udword)p[0] | ((udword)p[1] << 8) | ((udword)p[2] << 16) | ((udword)p[3] << 24);
+}
+
+/* open every pack and index its entries (once) */
+static void trHDPacksOpen(void)
+{
+    sdword pack, capacity = 0;
+    char path[PATH_MAX];
+
+    trHDFolder = 0;
+    for (pack = 0; pack < TR_HD_MAX_PACKS; pack++)
+    {
+        ubyte head[12];
+        udword count, i;
+
+        snprintf(path, sizeof(path), "%sHD/hd_%02d.pak", fileOverrideBigPath, (int)pack);
+        if ((trHDPack[pack] = fopen(path, "rb")) == NULL)
+        {
+            break;
+        }
+        if (fread(head, 1, 12, trHDPack[pack]) != 12 || memcmp(head, "HWHDPAK1", 8) != 0)
+        {
+            SDL_Log("Textures: %s is not an HD pack", path);
+            fclose(trHDPack[pack]);
+            trHDPack[pack] = NULL;
+            break;
+        }
+        count = trHDReadU32(head + 8);
+        for (i = 0; i < count; i++)
+        {
+            ubyte lengthBytes[2], fields[20];
+            uword nameLength;
+            trhdentry *e;
+
+            if (fread(lengthBytes, 1, 2, trHDPack[pack]) != 2)
+            {
+                break;
+            }
+            nameLength = (uword)(lengthBytes[0] | (lengthBytes[1] << 8));
+            if (trHDEntryCount == capacity)
+            {
+                capacity = capacity ? capacity * 2 : 1024;
+                trHDEntries = realloc(trHDEntries, sizeof(trhdentry) * capacity);
+            }
+            e = &trHDEntries[trHDEntryCount];
+            e->name = malloc(nameLength + 1);
+            if (fread(e->name, 1, nameLength, trHDPack[pack]) != nameLength
+                || fread(fields, 1, 20, trHDPack[pack]) != 20)
+            {
+                free(e->name);
+                break;
+            }
+            e->name[nameLength] = 0;
+            e->flags = trHDReadU32(fields);
+            e->colourOffset = trHDReadU32(fields + 4);
+            e->colourLength = trHDReadU32(fields + 8);
+            e->teamOffset = trHDReadU32(fields + 12);
+            e->teamLength = trHDReadU32(fields + 16);
+            e->pack = pack;
+            trHDEntryCount++;
+        }
+        trHDFolder = 1;
+    }
+    if (trHDEntryCount > 0)
+    {
+        qsort(trHDEntries, trHDEntryCount, sizeof(trhdentry), trHDEntryCompare);
+    }
+    SDL_Log("Textures: %d HD pack(s), %d HD textures%s", (int)pack, (int)trHDEntryCount,
+            trHDEntryCount ? "" : " - original textures only");
+}
+
+static ubyte *trHDRead(trhdentry const *e, udword offset, udword length)
+{
+    ubyte *data;
+
+    if (length == 0 || fseek(trHDPack[e->pack], (long)offset, SEEK_SET) != 0)
+    {
+        return NULL;
+    }
+    data = malloc(length);
+    if (data != NULL && fread(data, 1, length, trHDPack[e->pack]) != length)
+    {
+        free(data);
+        data = NULL;
+    }
+    return data;
+}
+
+/*-----------------------------------------------------------------------------
+    Name        : trHDLoad
+    Description : PC VR 0.27 - load the HD copy of a texture that has just
+                  been loaded, colouring it for every team the same way the
+                  original was.
+    Inputs      : regIndex - registry index
+                  lifName - the original's file name (path as in the .big)
+                  colorInfo, scalar0, scalar1 - team colours, as for the original
+                  teamFlags - which team-colour effects apply
+----------------------------------------------------------------------------*/
+static void trHDLoad(sdword regIndex, char *lifName, trcolorinfo *colorInfo,
+                     real32 *scalar0, real32 *scalar1, udword teamFlags)
+{
+    texreg *reg = &trTextureRegistry[regIndex];
+    trhdentry key, *e;
+    char name[PATH_MAX];
+    ubyte *file, *pixels, *team = NULL, *team0, *team1;
+    color *buffer;
+    udword *handles;
+    sdword count, nHandles, nPixels, i;
+    int width, height, channels, teamWidth = 0, teamHeight = 0;
+    bool32 alpha;
+
+    trHDDelete(regIndex);
+    if (trHDFolder < 0)
+    {
+        trHDPacksOpen();
+    }
+    if (trHDEntryCount == 0)
+    {
+        return;
+    }
+    trHDNameNormalise(name, lifName, sizeof(name));
+    key.name = name;
+    e = bsearch(&key, trHDEntries, trHDEntryCount, sizeof(trhdentry), trHDEntryCompare);
+    if (e == NULL)
+    {
+        return;
+    }
+    if ((file = trHDRead(e, e->colourOffset, e->colourLength)) == NULL)
+    {
+        return;
+    }
+    pixels = stbi_load_from_memory(file, (int)e->colourLength, &width, &height, &channels, 4);
+    free(file);
+    if (pixels == NULL || width <= 0 || height <= 0)
+    {
+        SDL_Log("Textures: could not decode HD %s", name);
+        return;
+    }
+    nPixels = width * height;
+    team0 = memAlloc(nPixels * 2, "HDTeamMasks", 0);
+    team1 = team0 + nPixels;
+    memset(team0, 0, nPixels * 2);
+    if ((file = trHDRead(e, e->teamOffset, e->teamLength)) != NULL)
+    {
+        team = stbi_load_from_memory(file, (int)e->teamLength, &teamWidth, &teamHeight, &channels, 3);
+        free(file);
+        if (team != NULL && teamWidth == width && teamHeight == height)
+        {
+            for (i = 0; i < nPixels; i++)
+            {
+                team0[i] = team[i * 3];
+                team1[i] = team[i * 3 + 1];
+            }
+        }
+        if (team != NULL)
+        {
+            stbi_image_free(team);
+        }
+    }
+
+    nHandles = reg->nPalettes > 1 ? reg->nPalettes : 1;
+    alpha = bitTest(reg->flags, TRF_Alpha);
+    handles = memAlloc(sizeof(udword) * nHandles, "HDTextureHandles", NonVolatile);
+    buffer = memAlloc(sizeof(color) * nPixels, "HDTextureColour", 0);
+    for (count = 0; count < nHandles; count++)
+    {
+        handles[count] = TR_InvalidInternalHandle;
+        if (colorInfo != NULL && trUnusedInfo(&colorInfo[count]))
+        {
+            continue;                               //team scheme not in use
+        }
+        if (colorInfo != NULL && (teamFlags & (TRF_TeamColor0 | TRF_TeamColor1)))
+        {
+            trBufferColorRGB(buffer, (color *)pixels, team0, team1,
+                             colorInfo[count].base, colorInfo[count].detail,
+                             nPixels, teamFlags, scalar0[count], scalar1[count]);
+            handles[count] = trRGBTextureCreate(buffer, width, height, alpha);
+        }
+        else
+        {
+            handles[count] = trRGBTextureCreate((color *)pixels, width, height, alpha);
+        }
+    }
+    memFree(buffer);
+    memFree(team0);
+    stbi_image_free(pixels);
+    trHDHandles[regIndex] = handles;
+    trHDHandleCount[regIndex] = (sbyte)nHandles;
+    trHDLoaded++;
+}
+
 void trMeshSortListLoad(trmeshsort *sortList)
 {
     sdword index, count;
@@ -1872,6 +2167,7 @@ void trMeshSortListLoad(trmeshsort *sortList)
     real32 scalar0[MAX_MULTIPLAYER_PLAYERS], scalar1[MAX_MULTIPLAYER_PLAYERS];
     real32 baseScalar, stripeScalar;
     ShipRace race;
+    char lifName[PATH_MAX];                         //PC VR 0.27
 
 #if TR_ERROR_CHECKING
     sdword firstIndex = -1;
@@ -1928,6 +2224,7 @@ void trMeshSortListLoad(trmeshsort *sortList)
                 strcpy(fullName, reg->fileName);
             }
             strcat(fullName, ".LiF");                       //create full filename
+            strcpy(lifName, fullName);                      //PC VR 0.27: for the HD copy
             lifFile = trLIFFileLoad(fullName, 0);           //load in the file
 
             bitClear(reg->flags, TRF_TeamColor0);
@@ -2212,6 +2509,9 @@ alreadyFoundPalette:;
                 memFree(scaledTeam1);
                 memFree(colorData);
             }
+            //PC VR 0.27: the HD copy, coloured the same way as the original
+            trHDLoad(sortList->textureList[index], lifName, colorInfo, scalar0, scalar1,
+                     bitTest(reg->flags, TRF_Paletted) ? sortList->teamFlags : reg->flags);
             trClearPending(sortList->textureList[index]);
 //            bitClear(reg->flags, TRF_Pending);              //texture no longer pending
             memFree(colorInfo);
@@ -3337,6 +3637,29 @@ void trMakeCurrent(trhandle handle)
         }
     }
 #endif //TR_DEBUG_TEXTURES
+
+    //PC VR 0.27: the HD copy, when switched on and present
+    if (trHDTexturesOn)
+    {
+        sdword hdIndex = (sdword)(reg - trTextureRegistry);
+        udword hdPalette = trHDHandleCount[hdIndex] > 1 ? trPaletteIndex(handle) : 0;
+
+        if (trHDHandles[hdIndex] != NULL && hdPalette < (udword)trHDHandleCount[hdIndex]
+            && trHDHandles[hdIndex][hdPalette] != TR_InvalidInternalHandle)
+        {
+            if (bitTest(reg->flags, TRF_Alpha))
+            {
+                glEnable(GL_ALPHA_TEST);
+                glAlphaFunc(GL_GREATER, 0.0f);
+            }
+            else
+            {
+                glDisable(GL_ALPHA_TEST);
+            }
+            glBindTexture(GL_TEXTURE_2D, trHDHandles[hdIndex][hdPalette]);
+            return;
+        }
+    }
 
     if (bitTest(reg->flags, TRF_Paletted))
     {                                                       //if we should use palettes
