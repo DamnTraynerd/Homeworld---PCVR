@@ -2280,7 +2280,7 @@ void meshObjectRenderLit(polygonobject *object, materialentry *materials, sdword
     if (perPixel)
     {
         vrLitEnd();
-        /* cel-test: ink outline - the hull's back faces again, pushed out
+        /* PC VR 0.28: cel ink outline - the hull's back faces again, pushed out
            along smooth normals where the mesh has them */
         if (!bFade && vrLitOutlineBegin())
         {

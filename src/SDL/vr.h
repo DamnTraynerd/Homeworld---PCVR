@@ -72,10 +72,8 @@ sdword vrEyeLightingMode(void);
 bool32 vrLitBegin(void);
 void vrLitMaterial(void);
 void vrLitEnd(void);
-bool32 vrLitOutlineBegin(void);          /* cel-test */
+bool32 vrLitOutlineBegin(void);          /* PC VR 0.28: cel ink lines */
 void vrLitOutlineEnd(void);
-bool32 vrCelFlatTextures(void);
-bool32 vrCelOutlines(void);
 real32 vrCelOutlineWidth(void);
 void vrLitShipMatrix(real32 const* world);
 void vrLitEyeBegin(void);

@@ -1758,6 +1758,16 @@ static void vrTestInputRead(void)
                 }
             }
         }
+        else if (strcmp(cmd, "tab") == 0)       /* PC VR 0.28: tab <0-5> */
+        {
+            sdword tab = atoi(which);
+
+            if (tab >= 0 && tab < 6)             /* VR_TAB_COUNT, defined further down */
+            {
+                vr.tabletTab = tab;
+                vr.tabletTabChosen = TRUE;
+            }
+        }
         else if (strcmp(cmd, "stick") == 0 && sscanf(line, "%*s %*s %f %f", &a, &b) == 2)
         {
             vrTest.stick[hand][0] = a;
@@ -1769,6 +1779,48 @@ static void vrTestInputRead(void)
 
 /* Test aid: when the file named by HW_VR_TEST_DUMP exists, the next frame
    of the UI quad is written next to it as a PPM, and the trigger removed. */
+/* Test aid (PC VR 0.28): when the file named by HW_VR_TEST_CARDDUMP
+   exists, the tablet as just drawn (at its full card resolution) is written
+   next to it as <name>-<tab>.ppm, and the trigger removed. */
+static void vrTestDumpCard(vrcard const* card)
+{
+    char const* trigger = getenv("HW_VR_TEST_CARDDUMP");
+    char out[600];
+    FILE* file;
+    unsigned char* pixels;
+    sdword w = card->winWidth * VR_CARD_SS, h = card->winHeight * VR_CARD_SS;
+    sdword vh = vr.height * VR_CARD_SS, y;
+
+    if (!vrTest.active || trigger == NULL || (file = fopen(trigger, "r")) == NULL)
+    {
+        return;
+    }
+    fclose(file);
+    remove(trigger);
+    pixels = (unsigned char*)malloc((size_t)w * h * 4);
+    if (pixels == NULL)
+    {
+        return;
+    }
+    glReadPixels(0, vh - h, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    snprintf(out, sizeof(out), "%s-%d.ppm", trigger, (int)vr.tabletTab);
+    if ((file = fopen(out, "wb")) != NULL)
+    {
+        fprintf(file, "P6\n%d %d\n255\n", (int)w, (int)h);
+        for (y = h - 1; y >= 0; y--)
+        {
+            sdword x;
+
+            for (x = 0; x < w; x++)
+            {
+                fwrite(pixels + ((size_t)y * w + x) * 4, 1, 3, file);
+            }
+        }
+        fclose(file);
+    }
+    free(pixels);
+}
+
 static void vrTestDumpFrame(void)
 {
     char const* trigger = getenv("HW_VR_TEST_DUMP");
@@ -3429,8 +3481,9 @@ typedef enum
 #define VR_TAB_ORDERS    1      /* PC VR 0.14 */
 #define VR_TAB_FLEET     2
 #define VR_TAB_CONTROLS  3      /* shown as "Help" */
-#define VR_TAB_SETTINGS  4
-#define VR_TAB_COUNT     5
+#define VR_TAB_SETTINGS  4      /* shown as "Comfort" (PC VR 0.28) */
+#define VR_TAB_DISPLAY   5      /* PC VR 0.28: graphics and display settings */
+#define VR_TAB_COUNT     6
 
 typedef struct {
     vrlistkind kind;
@@ -3759,8 +3812,8 @@ static vrsettingdef const vrSettingDefs[VR_SET_COUNT] = {
     { "framerate",   "Frame rate",   2, 0, { "Hidden", "Shown" } },
     { "main_hand",   "Main hand",    2, 0, { "Right", "Left" } },
     { "bloom",       "Glow (bloom)", 3, 1, { "Off", "Low", "High" } },
-    { "lighting",    "Hull lighting", 4, 2, { "Classic", "Smooth", "Shadows", "Cel" } },
-    { "textures",    "Textures",     2, 1, { "Original", "HD" } },
+    { "lighting",    "Hull lighting", 4, 2, { "Classic", "Smooth", "Shadows", "Cel shaded" } },
+    { "textures",    "Textures",     3, 1, { "Original", "HD", "Illustrated" } },
 };
 
 static sdword vrSettings[VR_SET_COUNT];
@@ -3801,7 +3854,7 @@ static void vrSettingsApply(void)
     vr.panelHidden = vrSettings[VR_SET_HUD] == 1;
     vrHapticsLevel = vrSettings[VR_SET_HAPTICS];
     vrLeftHanded = vrSettings[VR_SET_HANDED] == 1;
-    trHDTexturesSet(vrSettings[VR_SET_TEXTURES] == 1);   /* PC VR 0.27: instant */
+    trHDTexturesSet(vrSettings[VR_SET_TEXTURES]);        /* PC VR 0.27: instant */
 #ifndef HW_VR_GL4ES
     {
         static sdword const samples[4] = {0, 2, 4, 8};
@@ -3945,29 +3998,54 @@ static void vrSettingsSync(void)
     vrSettingsSave();
 }
 
+/* PC VR 0.28: the settings split over two tabs - Comfort (how moving and
+   pointing feel) and Display (what you see and how it is drawn) */
+static sdword const vrComfortSettings[] = {
+    VR_SET_TURNING, VR_SET_TURN_SPEED, VR_SET_GLIDE_SPEED, VR_SET_ZOOM_SPEED,
+    VR_SET_LASER_SNAP, VR_SET_HAPTICS, VR_SET_HANDED, VR_SET_LABELS
+};
+static sdword const vrDisplaySettings[] = {
+    VR_SET_RANGE, VR_SET_HUD, VR_SET_MIRROR, VR_SET_MSAA,
+    VR_SET_FPS, VR_SET_BLOOM, VR_SET_LIGHTING, VR_SET_TEXTURES
+};
+
 static void vrSettingsTabLayout(vrcard const* card, bool32 draw)
 {
-    sdword i;
+    sdword row, i, rows;
+    sdword const* list;
 
-    for (i = 0; i < VR_SET_COUNT; i++)
+    if (vr.tabletTab == VR_TAB_DISPLAY)
     {
-        sdword y = VR_LIST_TOP + 2 + i * 22;     /* PC VR 0.27: 16 rows */
+        list = vrDisplaySettings;
+        rows = sizeof(vrDisplaySettings) / sizeof(vrDisplaySettings[0]);
+    }
+    else
+    {
+        list = vrComfortSettings;
+        rows = sizeof(vrComfortSettings) / sizeof(vrComfortSettings[0]);
+    }
+    for (row = 0; row < rows; row++)
+    {
+        sdword y = VR_LIST_TOP + 4 + row * 30;      /* PC VR 0.28: 8 rows a tab */
+
+        i = list[row];
 
         if (draw)
         {
-            fontPrint(12, y + 4, colRGB(210, 225, 235), (char*)vrSettingDefs[i].label);
+            fontPrint(12, y + 6, colRGB(210, 225, 235), (char*)vrSettingDefs[i].label);
             fontPrint(240 - fontWidth((char*)vrSettingDefs[i].names[vrSettings[i]]) / 2,
-                      y + 4, colRGB(255, 205, 110),
+                      y + 6, colRGB(255, 205, 110),
                       (char*)vrSettingDefs[i].names[vrSettings[i]]);
         }
-        vrListAdd(VR_LI_SETTING_DOWN, 150, y, 180, y + 20, i, NULL);
-        vrListButton(150, y, 180, y + 20, "<", vr.listHover == vrListItemCount - 1, draw);
-        vrListAdd(VR_LI_SETTING_UP, 300, y, 330, y + 20, i, NULL);
-        vrListButton(300, y, 330, y + 20, ">", vr.listHover == vrListItemCount - 1, draw);
+        /* PC VR 0.28: taller arrows, now there is room */
+        vrListAdd(VR_LI_SETTING_DOWN, 150, y, 180, y + 24, i, NULL);
+        vrListButton(150, y, 180, y + 24, "<", vr.listHover == vrListItemCount - 1, draw);
+        vrListAdd(VR_LI_SETTING_UP, 300, y, 330, y + 24, i, NULL);
+        vrListButton(300, y, 330, y + 24, ">", vr.listHover == vrListItemCount - 1, draw);
     }
     if (draw)
     {
-        fontPrint(12, VR_LIST_TOP + 3 + VR_SET_COUNT * 22, colRGB(150, 165, 180),
+        fontPrint(12, VR_LIST_TOP + 8 + rows * 30, colRGB(150, 165, 180),
                   "Saved automatically.");
     }
 }
@@ -4069,13 +4147,13 @@ static void vrOrdersTabLayout(vrcard const* card, bool32 draw)
 /* The tablet: a row of tabs, then the chosen tab's page. */
 static void vrTabletLayout(vrcard const* card, bool32 draw)
 {
-    static char const* const names[VR_TAB_COUNT] = {"Ships", "Orders", "Fleet", "Help", "Settings"};
+    static char const* const names[VR_TAB_COUNT] = {"Ships", "Orders", "Fleet", "Help", "Comfort", "Display"};
     sdword t;
 
     vrListItemCount = 0;
     for (t = 0; t < VR_TAB_COUNT; t++)
     {
-        sdword x0 = 4 + t * 67, x1 = x0 + 64;
+        sdword x0 = 3 + t * 56, x1 = x0 + 53;      /* PC VR 0.28: six tabs */
         char label[32];
 
         if (t == VR_TAB_SHIPS && selSelected.numShips > 0)
@@ -4131,6 +4209,7 @@ static void vrTabletLayout(vrcard const* card, bool32 draw)
             }
             break;
         case VR_TAB_SETTINGS:
+        case VR_TAB_DISPLAY:
             vrSettingsTabLayout(card, draw);
             break;
         default:
@@ -4514,6 +4593,7 @@ static void vrCardRender(sdword index, uint32_t imageIndex)
     else
     {
         vrCardDrawShipList(card);               /* the tablet, all tabs */
+        vrTestDumpCard(card);
         if (vr.tabletFade < 0.99f)
         {
             /* fade the whole card - colour and alpha together, so it stays
@@ -5163,7 +5243,7 @@ static void vrUpdateInput(XrTime time)
        Settings, which they chose */
     if (selSelected.numShips > 0 && vr.prevSelectedCount == 0
         && vr.tabletTab != VR_TAB_CONTROLS && vr.tabletTab != VR_TAB_SETTINGS
-        && vr.tabletTab != VR_TAB_ORDERS)
+        && vr.tabletTab != VR_TAB_DISPLAY && vr.tabletTab != VR_TAB_ORDERS)
     {
         vr.tabletTab = VR_TAB_SHIPS;
     }
@@ -6890,11 +6970,12 @@ real32 vrEyePixelsPerDegree(void)
    monitor; a headset eye has about twice that, so a 1-pixel tracer becomes
    a hair-thin line that shimmers. */
 /* PC VR 0.26: the hull lighting wanted in the eye pass in progress - 0
-   classic (or not in an eye pass), 1 smooth, 2 smooth with shadows */
+   classic (or not in an eye pass), 1 smooth, 2 smooth with shadows,
+   3 (PC VR 0.28) cel shaded: banded light, shadows, rim light, ink lines */
 sdword vrEyeLightingMode(void)
 {
-    /* cel-test aid: HW_TEST_FLATLIT=<0-3> applies a lighting mode to the
-       flat (monitor) picture when no headset is running, for screenshots */
+    /* test aid: HW_TEST_FLATLIT=<0-3> applies a lighting mode to the flat
+       (monitor) picture when no headset is running, for screenshots */
     static int flat = -2;
 
     if (flat == -2)
@@ -6914,33 +6995,11 @@ sdword vrEyeLightingMode(void)
     return vrSettings[VR_SET_LIGHTING];
 }
 
-/* cel-test: variants for comparing looks - HW_TEST_CEL_FLAT=1 also flattens
-   the painted texture detail; HW_TEST_CEL_NOLINES=1 drops the ink outlines */
-bool32 vrCelFlatTextures(void)
-{
-    static int v = -1;
-
-    if (v < 0)
-    {
-        v = getenv("HW_TEST_CEL_FLAT") != NULL ? 1 : 0;
-    }
-    return v;
-}
-
-bool32 vrCelOutlines(void)
-{
-    static int v = -1;
-
-    if (v < 0)
-    {
-        v = getenv("HW_TEST_CEL_NOLINES") != NULL ? 0 : 1;
-    }
-    return v;
-}
-
+/* PC VR 0.28: ink outline width in pixels - wider in the headset, whose
+   pixels are about 1.7x denser per degree than a monitor's */
 real32 vrCelOutlineWidth(void)
 {
-    return vr.eyeActive ? 4.0f : 2.5f;     /* round 2: thicker */
+    return vr.eyeActive ? 4.0f : 2.5f;
 }
 
 /* PC VR 0.25: called by the renderer once the backdrop is drawn, so bloom
@@ -8391,6 +8450,18 @@ bool32 vrInit(sdword width, sdword height)
     vr.viewMode = VR_VIEW_TABLE;
     vr.tabletTab = VR_TAB_FLEET;
     vrTestInputInit();
+    /* test aid (PC VR 0.28): HW_VR_TEST_TAB=<0-5> opens the tablet on that
+       tab, with scripted input only */
+    if (vrTest.active && getenv("HW_VR_TEST_TAB") != NULL)
+    {
+        sdword tab = atoi(getenv("HW_VR_TEST_TAB"));
+
+        if (tab >= 0 && tab < VR_TAB_COUNT)
+        {
+            vr.tabletTab = tab;
+            vr.tabletTabChosen = TRUE;
+        }
+    }
     vrCardInit();
     vrSettingsLoad();
     for (pass = 0; pass < 3; pass++)

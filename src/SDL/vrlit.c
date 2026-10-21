@@ -16,6 +16,11 @@
     so ships shade each other and themselves (a Mothership's shadow over a
     frigate docking beside it).
 
+    Cel shaded (PC VR 0.28): the same light snapped into three hard bands,
+    a cool rim of light just inside each silhouette so ships stand out
+    against black space, and ink lines drawn by redrawing each hull's back
+    faces pushed out a fixed number of pixels.
+
     Desktop GL only; the Quest's gl4es path never calls this. Anything
     missing turns it off and the classic lighting carries on.
 =============================================================================*/
@@ -112,8 +117,8 @@ static struct
     unsigned int program;
     int uTex, uUseTex, uReplace, uBase, uDir0, uDir1, uDiff0, uDiff1, uDock;
     int uSpec, uFog, uShadowMap, uShadowOn, uShadowMat, uShadowTexel, uDebug;
-    int uCel;                       /* cel-test: 0 off, 1 bands, 2 bands + flat textures */
-    unsigned int outline;           /* cel-test: ink outline program */
+    int uCel;                       /* PC VR 0.28: cel shading on */
+    unsigned int outline;           /* PC VR 0.28: ink outline program */
     int uOutWidth, uOutViewport, uOutInk, uOutFog;
     bool32 outlineOk;
 
@@ -175,11 +180,11 @@ static char const* const vlFragment =
     "    float sh = (n0 > 0.0) ? lit(n0) : 1.0;\n"
     "    vec3 c;\n"
     "    if (cel != 0) {\n"
-    /* cel-test: light snapped to three bands - shadow, mid, lit - with a
+    /* PC VR 0.28: light snapped to three bands - shadow, mid, lit - with a
        one-step soft edge so the band lines don't crawl; shadows land in the
        dark band; the fill light is a single on/off band */
     "      float d0 = sh * max(n0, 0.0);\n"
-    /* round 2: the top band stops short of full light, and the total is
+    /* the top band stops short of full light, and the total is
        capped below white, so pale hulls keep their markings */
     "      float q0 = 0.45 * smoothstep(0.10, 0.14, d0) + 0.33 * smoothstep(0.50, 0.54, d0);\n"
     "      float q1 = 0.5 * smoothstep(0.25, 0.29, max(dot(N, dir1), 0.0));\n"
@@ -197,7 +202,7 @@ static char const* const vlFragment =
     "      o.rgb += sh * spec * hl * diff0;\n"
     "    }\n"
     "  }\n"
-    /* round 2: a hard, cool rim of light just inside the silhouette, so a
+    /* a hard, cool rim of light just inside the silhouette, so a
        ship's outline still reads against black space where the ink can't */
     "  if (cel != 0 && !(useTex != 0 && replace != 0)) {\n"
     "    vec3 N = normalize(n); vec3 V = normalize(eye - v);\n"
@@ -213,7 +218,7 @@ static char const* const vlFragment =
     "}\n";
 
 /*----------------------------------------------------------------------------
-    cel-test: ink outlines. Each hull is drawn a second time with only its
+    PC VR 0.28: ink outlines. Each hull is drawn a second time with only its
     back faces, every vertex pushed out along its normal by a fixed number
     of screen pixels (in clip space, so the line keeps its width at any
     zoom), in near-black. Where the hull itself is in front, the depth test
@@ -323,7 +328,7 @@ static bool32 vlInit(void)
     vl.uShadowTexel = vl.GetUniformLocation(vl.program, "shadowTexel");
     vl.uDebug = vl.GetUniformLocation(vl.program, "debugShadow");
     vl.uCel = vl.GetUniformLocation(vl.program, "cel");
-    /* cel-test: the outline program (optional - cel bands work without it) */
+    /* PC VR 0.28: the outline program (optional - cel bands work without it) */
     vs = vlCompile(VL_VERTEX_SHADER, vlOutlineVertex);
     fs = vlCompile(VL_FRAGMENT_SHADER, vlOutlineFragment);
     if (vs != 0 && fs != 0)
@@ -431,7 +436,7 @@ bool32 vrLitBegin(void)
         vl.Uniform1i(vl.uShadowOn, 0);
     }
     vl.Uniform1f(vl.uSpec, 0.22f);
-    vl.Uniform1i(vl.uCel, mode >= 3 ? (vrCelFlatTextures() ? 2 : 1) : 0);
+    vl.Uniform1i(vl.uCel, mode >= 3 ? 1 : 0);
     /* test aid: HW_VR_TEST_SHADOWS=1 paints lit faces yellow, shadowed blue */
     {
         static int debug = -1;
@@ -478,7 +483,7 @@ void vrLitEnd(void)
 
 /*-----------------------------------------------------------------------------
     Name        : vrLitOutlineBegin / vrLitOutlineEnd
-    Description : cel-test - set up the ink outline pass for the hull just
+    Description : PC VR 0.28 - set up the ink outline pass for the hull just
                   drawn (back faces only, pushed out along the normals).
                   Returns FALSE when outlines aren't wanted; then don't draw
                   or call vrLitOutlineEnd.
@@ -490,7 +495,7 @@ bool32 vrLitOutlineBegin(void)
 {
     GLint viewport[4];
 
-    if (vrEyeLightingMode() < 3 || !vl.ok || !vl.outlineOk || !vrCelOutlines())
+    if (vrEyeLightingMode() < 3 || !vl.ok || !vl.outlineOk)
     {
         return FALSE;
     }

@@ -2,9 +2,25 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.27"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.28"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.28 — cel shading, illustrated textures, two settings tabs
+- **Cel shaded** is a new Hull lighting choice (Display tab): light snaps
+  into hard bands (with ship shadows in the darkest one), a cool rim of
+  light runs just inside each ship's outline so it stands out against
+  black space, and ink lines are drawn around hulls - a constant width at
+  any zoom.
+- **Illustrated textures**: a third Textures choice (Original / HD /
+  Illustrated). The HD textures simplified into flat areas of colour with
+  clean edges, made to go with Cel shaded but usable with any lighting.
+  They live beside the HD ones (HD\il_00.pak ... il_04.pak, about 75 MB),
+  and all three switch instantly.
+- **Settings split into two tabs**: Comfort (turning, speeds, laser snap,
+  haptics, main hand, button labels) and Display (view range, HUD, monitor,
+  anti-aliasing, frame rate, glow, hull lighting, textures). Rows are
+  roomier, with taller arrow buttons. Your saved settings carry over.
 
 ## 0.27 — HD textures
 - **HD textures**: every ship, derelict, asteroid and trader texture
