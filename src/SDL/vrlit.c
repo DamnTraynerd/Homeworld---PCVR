@@ -166,9 +166,6 @@ static char const* const vlFragment =
     "}\n"
     "void main() {\n"
     "  vec4 t = (useTex != 0) ? texture2D(tex, gl_TexCoord[0].st) : vec4(1.0);\n"
-    /* cel-test 2: flatten painted detail toward the texture's broad colours
-       (a heavily blurred mip level), keeping alpha */
-    "  if (cel == 2 && useTex != 0) { vec3 b = texture2D(tex, gl_TexCoord[0].st, 4.0).rgb; t.rgb = mix(t.rgb, b, 0.7); }\n"
     "  vec4 o;\n"
     "  if (useTex != 0 && replace != 0) {\n"
     "    o = t;\n"
@@ -182,9 +179,11 @@ static char const* const vlFragment =
        one-step soft edge so the band lines don't crawl; shadows land in the
        dark band; the fill light is a single on/off band */
     "      float d0 = sh * max(n0, 0.0);\n"
-    "      float q0 = 0.5 * smoothstep(0.10, 0.14, d0) + 0.5 * smoothstep(0.50, 0.54, d0);\n"
-    "      float q1 = 0.6 * smoothstep(0.25, 0.29, max(dot(N, dir1), 0.0));\n"
-    "      c = base.rgb + q0 * diff0 + q1 * diff1;\n"
+    /* round 2: the top band stops short of full light, and the total is
+       capped below white, so pale hulls keep their markings */
+    "      float q0 = 0.45 * smoothstep(0.10, 0.14, d0) + 0.33 * smoothstep(0.50, 0.54, d0);\n"
+    "      float q1 = 0.5 * smoothstep(0.25, 0.29, max(dot(N, dir1), 0.0));\n"
+    "      c = min(base.rgb + q0 * diff0 + q1 * diff1, vec3(0.9));\n"
     "    } else {\n"
     "      c = base.rgb + sh * max(n0, 0.0) * diff0 + max(dot(N, dir1), 0.0) * diff1;\n"
     "    }\n"
@@ -194,9 +193,16 @@ static char const* const vlFragment =
     "    if (n0 > 0.0 && spec > 0.0) {\n"
     "      vec3 H = normalize(dir0 + normalize(eye - v));\n"
     "      float hl = pow(max(dot(N, H), 0.0), 24.0);\n"
-    "      if (cel != 0) hl = 1.6 * smoothstep(0.45, 0.5, hl);\n"
+    "      if (cel != 0) hl = 0.9 * smoothstep(0.45, 0.5, hl);\n"
     "      o.rgb += sh * spec * hl * diff0;\n"
     "    }\n"
+    "  }\n"
+    /* round 2: a hard, cool rim of light just inside the silhouette, so a
+       ship's outline still reads against black space where the ink can't */
+    "  if (cel != 0 && !(useTex != 0 && replace != 0)) {\n"
+    "    vec3 N = normalize(n); vec3 V = normalize(eye - v);\n"
+    "    float r = 1.0 - abs(dot(N, V));\n"
+    "    o.rgb += vec3(0.50, 0.62, 0.80) * 0.30 * smoothstep(0.66, 0.70, r);\n"
     "  }\n"
     "  if (debugShadow != 0 && useTex + replace < 2) { vec3 N = normalize(n); float d0 = dot(N, dir0); if (d0 > 0.0) o.rgb = mix(vec3(0.0, 0.3, 1.0), vec3(1.0, 1.0, 0.0), lit(d0)); }\n"
     "  if (fogOn != 0) {\n"

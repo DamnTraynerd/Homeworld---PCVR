@@ -6940,7 +6940,7 @@ bool32 vrCelOutlines(void)
 
 real32 vrCelOutlineWidth(void)
 {
-    return vr.eyeActive ? 2.5f : 1.5f;
+    return vr.eyeActive ? 4.0f : 2.5f;     /* round 2: thicker */
 }
 
 /* PC VR 0.25: called by the renderer once the backdrop is drawn, so bloom
