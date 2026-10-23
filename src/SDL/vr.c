@@ -3851,7 +3851,11 @@ static void vrSettingsApply(void)
 
     vrWorldSetAimAssist(cones[vrSettings[VR_SET_LASER_SNAP]]);
     vrWorldViewDistanceSet(ranges[vrSettings[VR_SET_RANGE]]);
-    vr.panelHidden = vrSettings[VR_SET_HUD] == 1;
+    /* PC VR 0.28.1: the Floating HUD switch is gone - hiding the panel also
+       hid the tablet, leaving no way to bring either back. Always shown;
+       an old "Hidden" in vrsettings.cfg is ignored. */
+    vr.panelHidden = FALSE;
+    vrSettings[VR_SET_HUD] = 0;
     vrHapticsLevel = vrSettings[VR_SET_HAPTICS];
     vrLeftHanded = vrSettings[VR_SET_HANDED] == 1;
     trHDTexturesSet(vrSettings[VR_SET_TEXTURES]);        /* PC VR 0.27: instant */
@@ -4005,7 +4009,7 @@ static sdword const vrComfortSettings[] = {
     VR_SET_LASER_SNAP, VR_SET_HAPTICS, VR_SET_HANDED, VR_SET_LABELS
 };
 static sdword const vrDisplaySettings[] = {
-    VR_SET_RANGE, VR_SET_HUD, VR_SET_MIRROR, VR_SET_MSAA,
+    VR_SET_RANGE, VR_SET_MIRROR, VR_SET_MSAA,
     VR_SET_FPS, VR_SET_BLOOM, VR_SET_LIGHTING, VR_SET_TEXTURES
 };
 

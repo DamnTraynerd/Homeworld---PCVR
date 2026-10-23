@@ -2,9 +2,14 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.28"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.28.1"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.28.1 — Floating HUD switch removed
+- The **Floating HUD** setting is gone from the Display tab. Setting it to
+  Hidden also hid the tablet, so there was no way to switch it back. The
+  HUD panel is now always shown; a saved "Hidden" is ignored.
 
 ## 0.28 — cel shading, illustrated textures, two settings tabs
 - **Cel shaded** is a new Hull lighting choice (Display tab): light snaps
