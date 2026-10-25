@@ -103,7 +103,7 @@ sdword soundEventPlay(void *object, sdword event, Gun *gun)
             objtype = spaceobject->objtype;
         }
 
-        dist = fsqrt(spaceobject->cameraDistanceSquared);
+        dist = fsqrt(seDistSqr(spaceobject));
     }
     else
     {
@@ -337,7 +337,7 @@ sdword soundEventPlay(void *object, sdword event, Gun *gun)
 				}
 				dbgMessagef("SoundEventPlay: Explosion event %d", event);
 				effect = (Effect *)object;
-				dist = (real32)fsqrt(effect->cameraDistanceSquared);
+				dist = (real32)fsqrt(seDistSqr(effect));
 				if (SEinrange((event - Exp_Flag) + EXPLOSION_OFFSET, dist))
 				{
 					vol = SEequalize((event - Exp_Flag) + EXPLOSION_OFFSET, dist, tempEQ);
@@ -354,14 +354,14 @@ sdword soundEventPlay(void *object, sdword event, Gun *gun)
 					break;
 				}
 				effect = (Effect *)object;
-				if (SEinrangeSqr((event - Hit_Flag) + HIT_OFFSET, effect->cameraDistanceSquared)) // &&
+				if (SEinrangeSqr((event - Hit_Flag) + HIT_OFFSET, seDistSqr(effect))) // &&
 //					soundover(effectHandle))
 				{
 					for (i = 0; i < effectHandle[event & SFX_Event_Mask].max; i++)
 					{
 						if (soundover(effectHandle[event & SFX_Event_Mask].handle[i]))
 						{
-							dist = (real32)fsqrt(effect->cameraDistanceSquared);
+							dist = (real32)fsqrt(seDistSqr(effect));
 							vol = SEequalize((event - Hit_Flag) + HIT_OFFSET, dist, tempEQ);
 							pan = getPanAngle(effect->posinfo.position, EFFECT_SIZE, dist);
 		
@@ -434,9 +434,9 @@ sdword soundEffectType(Effect *effect, sdword event, sdword objecttype)
 					// don't want to play this sound from the manager screens
 					break;
 				}
-                if (SEinrangeSqr((event - Hit_Flag) + HIT_OFFSET, effect->cameraDistanceSquared))
+                if (SEinrangeSqr((event - Hit_Flag) + HIT_OFFSET, seDistSqr(effect)))
                 {
-                    dist = (real32)fsqrt(effect->cameraDistanceSquared);
+                    dist = (real32)fsqrt(seDistSqr(effect));
                     vol = SEequalize((event - Hit_Flag) + HIT_OFFSET, dist, tempEQ);
                     pan = getPanAngle(effect->posinfo.position, EFFECT_SIZE, dist);
 

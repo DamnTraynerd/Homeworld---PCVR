@@ -121,7 +121,7 @@
 
 
 #define VR_SHIPLIST_WIN_W        340
-#define VR_SHIPLIST_WIN_H        404
+#define VR_SHIPLIST_WIN_H        432   /* PC VR 0.29: room for the group Set row */
 #define VR_SHIPLIST_WIDTH        0.25f  /* a small tablet held in the left hand */
 #define VR_CARD_SS               2      /* PC VR 0.25: cards drawn at 2x for a sharper tablet */
 
@@ -145,7 +145,7 @@ unsigned vrDebugInterval(void)
 #define VR_DEBUG_INTERVAL (vrDebugInterval())
 
 /* PC VR 0.17: the cinema screen for cutscenes and movies */
-#define VR_CINEMA_WIDTH    4.2f
+#define VR_CINEMA_WIDTH    5.5f   /* PC VR 0.29: was 4.2 */
 #define VR_CINEMA_DISTANCE 3.5f
 bool32 vrCinemaActive(void);
 /* PC VR 0.24: left-handed play. The trigger, grip, stick and stick click,
@@ -240,6 +240,7 @@ extern SDL_Window *sdlwindow;
 #include "HorseRace.h"
 #include "Universe.h"
 #include "texreg.h"
+#include "TaskBar.h"
 extern void rndMainViewRenderFunction(Camera *camera);
 extern Camera *mrCamera;
 extern bool32 gameIsRunning;
@@ -1766,6 +1767,23 @@ static void vrTestInputRead(void)
             {
                 vr.tabletTab = tab;
                 vr.tabletTabChosen = TRUE;
+            }
+        }
+        else if (strcmp(cmd, "do") == 0)        /* PC VR 0.29: do selall | do store <n>, once per change */
+        {
+            static char lastDo[64] = "";
+
+            if (strncmp(lastDo, line, sizeof(lastDo) - 1) != 0)
+            {
+                strncpy(lastDo, line, sizeof(lastDo) - 1);
+                if (strcmp(which, "selall") == 0)
+                {
+                    vrWorldCommand(VRW_CMD_SELECT_ALL, 0);
+                }
+                else if (strcmp(which, "store") == 0 && sscanf(line, "%*s %*s %f", &a) == 1)
+                {
+                    vrWorldCommand(VRW_CMD_GROUP_STORE, (sdword)a);
+                }
             }
         }
         else if (strcmp(cmd, "stick") == 0 && sscanf(line, "%*s %*s %f %f", &a, &b) == 2)
@@ -3469,7 +3487,9 @@ typedef enum
     VR_LI_ALL,
     VR_LI_CLEAR,
     VR_LI_FOCUS,
-    VR_LI_GROUP,            /* value = group number */
+    VR_LI_GROUP,            /* value = group number: select it (PC VR 0.29) */
+    VR_LI_GROUP_SET,        /* PC VR 0.29: value = group number: assign the selection */
+    VR_LI_TASKBAR,          /* PC VR 0.29: open / close the game's task bar */
     VR_LI_TAB,              /* value = tab */
     VR_LI_SETTING_DOWN,     /* value = setting */
     VR_LI_SETTING_UP,
@@ -3561,6 +3581,62 @@ static void vrListButton(sdword x0, sdword y0, sdword x1, sdword y1,
     fontPrint((x0 + x1) / 2 - fontWidth((char*)label) / 2,
               (y0 + y1) / 2 - fontHeight("Ay") / 2,
               hover ? colRGB(255, 238, 165) : colRGB(228, 238, 246), (char*)label);
+}
+
+/* PC VR 0.29: the groups - a number button per group that selects it,
+   showing how many ships are in it (dim when empty), and a Set button under
+   each that makes the current selection that group. On the Ships and Fleet
+   tabs. 60 px tall. */
+static void vrGroupRows(sdword y, bool32 draw)
+{
+    sdword i;
+    char text[16];
+
+    if (draw)
+    {
+        fontPrint(8, y + 10, colRGB(150, 165, 180), "Groups");
+    }
+    for (i = 1; i <= 9; i++)
+    {
+        sdword x0 = 62 + (i - 1) * 30, x1 = x0 + 27;
+        sdword count = vrWorldGroupSize(i);
+        bool32 hover;
+
+        vrListAdd(VR_LI_GROUP, x0, y, x1, y + 34, i, NULL);
+        hover = vr.listHover == vrListItemCount - 1;
+        if (draw)
+        {
+            rectangle r;
+            sdword lh = fontHeight("Ay");
+
+            r.x0 = x0; r.y0 = y; r.x1 = x1; r.y1 = y + 34;
+            primRectSolid2(&r, hover ? colRGB(40, 96, 130)
+                                     : (count > 0 ? colRGB(24, 48, 64) : colRGB(14, 22, 30)));
+            primRectOutline2(&r, 1, hover ? colRGB(120, 214, 255)
+                                          : (count > 0 ? colRGB(90, 170, 210) : colRGB(44, 64, 80)));
+            sprintf(text, "%d", (int)i);
+            fontPrint((x0 + x1) / 2 - fontWidth(text) / 2, y + 3,
+                      count > 0 ? colRGB(255, 238, 165) : colRGB(110, 125, 140), text);
+            if (count > 0)
+            {
+                sprintf(text, "%d", (int)count);
+                fontPrint((x0 + x1) / 2 - fontWidth(text) / 2, y + 31 - lh,
+                          colRGB(170, 215, 235), text);
+            }
+        }
+        vrListAdd(VR_LI_GROUP_SET, x0, y + 38, x1, y + 60, i, NULL);
+        vrListButton(x0, y + 38, x1, y + 60, "Set",
+                     vr.listHover == vrListItemCount - 1, draw && selSelected.numShips > 0);
+        if (draw && selSelected.numShips == 0)
+        {
+            rectangle r;
+
+            r.x0 = x0; r.y0 = y + 38; r.x1 = x1; r.y1 = y + 60;
+            primRectOutline2(&r, 1, colRGB(36, 50, 62));
+            fontPrint((x0 + x1) / 2 - fontWidth("Set") / 2, y + 49 - fontHeight("Ay") / 2,
+                      colRGB(70, 82, 94), "Set");
+        }
+    }
 }
 
 /* Lay the list out, recording every hit box; draw it too when asked. */
@@ -3752,18 +3828,7 @@ static void vrShipListLayout(vrcard const* card, bool32 draw)   /* Ships tab */
     vrListAdd(VR_LI_FOCUS, 228, y, 334, y + 26, 0, NULL);
     vrListButton(228, y, 334, y + 26, "Focus", hover == vrListItemCount - 1, draw);
     y += 32;
-    if (draw)
-    {
-        fontPrint(8, y + 6, colRGB(150, 165, 180), "Group:");
-    }
-    for (i = 1; i <= 9; i++)
-    {
-        sdword x0 = 62 + (i - 1) * 30;
-
-        sprintf(text, "%d", (int)i);
-        vrListAdd(VR_LI_GROUP, x0, y, x0 + 26, y + 26, i, NULL);
-        vrListButton(x0, y, x0 + 26, y + 26, text, hover == vrListItemCount - 1, draw);
-    }
+    vrGroupRows(y, draw);
 }
 
 /*-----------------------------------------------------------------------------
@@ -4140,7 +4205,12 @@ static void vrOrdersTabLayout(vrcard const* card, bool32 draw)
     y += 72;
     /* PC VR 0.16: the wheel is gone; Undo had no other home on controllers
        without a d-pad */
-    vrOrdersButton(VRW_CMD_UNDO, "Undo last order", 6, y, 6 + w - 4, y + 28, draw);
+    vrOrdersButton(VRW_CMD_UNDO, "Undo last order", 6, y, 6 + w / 2 - 4, y + 28, draw);
+    /* PC VR 0.29: the task bar opens from here only - the screen's bottom
+       edge no longer bumps it up as a laser sweeps past */
+    vrListAdd(VR_LI_TASKBAR, 6 + w / 2, y, 6 + w - 4, y + 28, 0, NULL);
+    vrListButton(6 + w / 2, y, 6 + w - 4, y + 28, tbTaskBarActive ? "Close task bar" : "Open task bar",
+                 vr.listHover == vrListItemCount - 1, draw);
     y += 36;
     if (draw)
     {
@@ -4193,6 +4263,8 @@ static void vrTabletLayout(vrcard const* card, bool32 draw)
             {
                 vrCardDrawStatus(card, VR_LIST_TOP);
             }
+            /* PC VR 0.29: groups here too, to call one up with nothing selected */
+            vrGroupRows(card->winHeight - 146, draw);
             /* PC VR 0.22: the end-of-mission jump, front and centre */
             if (vrWorldHyperspaceReady())
             {
@@ -4359,8 +4431,36 @@ static bool32 vrUpdateShipList(XrTime time, bool32 triggerPressed, real32 stickY
             vrWorldCameraFocusSelection();
             changed = TRUE;
             break;
-        case VR_LI_GROUP:
+        case VR_LI_GROUP:                       /* PC VR 0.29: select the group */
+            changed = vrWorldCommand(VRW_CMD_GROUP_RECALL, item.value);
+            if (!changed)
+            {
+                vr.infoTitle = "Group empty";
+                snprintf(vr.infoText, sizeof(vr.infoText), "Select ships, then Set under %d",
+                         (int)item.value);
+                vr.infoGood = FALSE;
+                vr.infoUntilMs = SDL_GetTicks() + 2500u;
+            }
+            break;
+        case VR_LI_GROUP_SET:                   /* PC VR 0.29: assign the selection */
             changed = vrWorldCommand(VRW_CMD_GROUP_STORE, item.value);
+            if (changed)
+            {
+                static char title[32];
+
+                snprintf(title, sizeof(title), "Group %d set", (int)item.value);
+                vr.infoTitle = title;
+                snprintf(vr.infoText, sizeof(vr.infoText), "%d ship%s",
+                         (int)vrWorldGroupSize(item.value),
+                         vrWorldGroupSize(item.value) == 1 ? "" : "s");
+                vr.infoGood = TRUE;
+                vr.infoUntilMs = SDL_GetTicks() + 2500u;
+                vrHapticPulse(VR_HAND_LEFT, 0.30f, 22000000);
+            }
+            break;
+        case VR_LI_TASKBAR:                     /* PC VR 0.29 */
+            tbForceTaskbar(!tbTaskBarActive);
+            changed = TRUE;
             break;
         case VR_LI_TAB:
             changed = vr.tabletTab != item.value;
@@ -5417,6 +5517,21 @@ static void vrUpdateInput(XrTime time)
             tracked[hand] = vrHandAimLocal(hand, time, pos[hand], dir[hand]);
             hoverChanged[hand] =
                 vrWorldSetRay((sdword)hand, pos[hand], dir[hand], tracked[hand]);
+        }
+        /* PC VR 0.29: the head, for panning and fading sound */
+        {
+            XrVector3f f = {0.0f, 0.0f, -1.0f}, r = {1.0f, 0.0f, 0.0f}, hf, hr;
+            real32 hp[3], fw[3], rt[3];
+
+            hp[0] = (vr.eyePose[0].position.x + vr.eyePose[1].position.x) * 0.5f;
+            hp[1] = (vr.eyePose[0].position.y + vr.eyePose[1].position.y) * 0.5f;
+            hp[2] = (vr.eyePose[0].position.z + vr.eyePose[1].position.z) * 0.5f;
+            vrQuatRotate(vr.eyePose[0].orientation, f, &hf);
+            vrQuatRotate(vr.eyePose[0].orientation, r, &hr);
+            fw[0] = hf.x; fw[1] = hf.y; fw[2] = hf.z;
+            rt[0] = hr.x; rt[1] = hr.y; rt[2] = hr.z;
+            vrWorldSetHead(hp, fw, rt, (vr.eyePose[0].orientation.w * vr.eyePose[0].orientation.w
+                                         + vr.eyePose[0].orientation.y * vr.eyePose[0].orientation.y) > 0.0f);
         }
         if (vr.frameCount % VR_DEBUG_INTERVAL == 1)
         {

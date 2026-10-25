@@ -6,6 +6,7 @@
     Copyright Relic Entertainment, Inc.  All rights reserved.
 =============================================================================*/
 
+#include "HullDamage.h"
 #include "SaveGame.h"
 
 #include <errno.h>
@@ -765,7 +766,8 @@ bool32 SaveGame(char *filename)
         savefilestatus = 0;
         return FALSE;
     }
-    
+    hdSave(filename);                           // PC VR 0.29: scorch marks, beside the save
+
     return TRUE;        // save successful
 }
 
@@ -882,6 +884,7 @@ void LoadGame(char *filename)
 
     fileClose(savefile);
     savefile = 0;
+    hdLoad(filename);                           // PC VR 0.29: scorch marks, if saved
 }
 
 /*=============================================================================

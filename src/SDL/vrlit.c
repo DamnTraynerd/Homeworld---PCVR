@@ -37,6 +37,8 @@
 #include "Shader.h"
 #include "render.h"
 #include "vr.h"
+#include "HullDamage.h"
+#include "Universe.h"
 
 extern udword rndTextureEnviron;
 
@@ -59,6 +61,8 @@ typedef int (APIENTRY *vlGetUniformLocation_t)(unsigned int program, char const*
 typedef void (APIENTRY *vlUniform1i_t)(int loc, int v);
 typedef void (APIENTRY *vlUniform1f_t)(int loc, float v);
 typedef void (APIENTRY *vlUniform2f_t)(int loc, float a, float b);
+typedef void (APIENTRY *vlUniform4fv_t)(int loc, int count, float const* v);
+typedef void (APIENTRY *vlUniform2fv_t)(int loc, int count, float const* v);
 typedef void (APIENTRY *vlUniform3f_t)(int loc, float a, float b, float c);
 typedef void (APIENTRY *vlUniform4f_t)(int loc, float a, float b, float c, float d);
 typedef void (APIENTRY *vlUniformMatrix4fv_t)(int loc, int count, unsigned char transpose, float const* m);
@@ -85,6 +89,8 @@ typedef void (APIENTRY *vlActiveTexture_t)(unsigned int unit);
 #define VL_CLAMP_TO_BORDER      0x812D
 
 #define VL_SHADOW_SIZE  2048
+#define VL_OUTLINE_MIN_PX  12.0f  /* PC VR 0.29: no ink below this on-screen radius */
+#define VL_OUTLINE_FULL_PX 48.0f  /* ...full width this much above it */
 #define VL_SHADOW_UNIT  2       /* texture unit the shadow map lives on */
 
 static struct
@@ -105,6 +111,8 @@ static struct
     vlUniform1i_t Uniform1i;
     vlUniform1f_t Uniform1f;
     vlUniform2f_t Uniform2f;
+    vlUniform4fv_t Uniform4fv;
+    vlUniform2fv_t Uniform2fv;
     vlUniform3f_t Uniform3f;
     vlUniform4f_t Uniform4f;
     vlUniformMatrix4fv_t UniformMatrix4fv;
@@ -121,6 +129,12 @@ static struct
     unsigned int outline;           /* PC VR 0.28: ink outline program */
     int uOutWidth, uOutViewport, uOutInk, uOutFog;
     bool32 outlineOk;
+    real32 shipRadius;              /* PC VR 0.29: ship being drawn, or 0 */
+    real32 shipMvInv[16];           /* PC VR 0.29: eye -> that ship's own space */
+    sdword dmgCount;                /* PC VR 0.29: its scorch marks */
+    real32 dmg[HD_MARKS * 4], dmgDir[HD_MARKS * 4], dmgInfo[HD_MARKS * 2];
+    int uDmgCount, uDmg, uDmgDir, uDmgInfo, uDmgMat;
+    real32 shipEyeZ;                /* its centre's depth in eye space */
 
     bool32 inUse;                   /* program bound for the current object */
 
@@ -138,13 +152,14 @@ static struct
     hands its light directions over in, so no normal matrix is needed.
 ----------------------------------------------------------------------------*/
 static char const* const vlVertex =
-    "uniform mat4 shadowMat;\n"
-    "varying vec3 n; varying vec3 v; varying vec3 eye; varying vec4 sc; varying float fogz;\n"
+    "uniform mat4 shadowMat; uniform mat4 dmgMat;\n"
+    "varying vec3 n; varying vec3 v; varying vec3 eye; varying vec4 sc; varying float fogz; varying vec3 sp; varying vec3 sn;\n"
     "void main() {\n"
     "  vec4 ev = gl_ModelViewMatrix * gl_Vertex;\n"
     "  n = gl_Normal; v = gl_Vertex.xyz;\n"
     "  eye = (gl_ModelViewMatrixInverse * vec4(0.0, 0.0, 0.0, 1.0)).xyz;\n"
     "  sc = shadowMat * ev;\n"
+    "  sp = (dmgMat * gl_Vertex).xyz; sn = (dmgMat * vec4(gl_Normal, 0.0)).xyz;\n"
     "  fogz = abs(ev.z);\n"
     "  gl_TexCoord[0] = gl_MultiTexCoord0;\n"
     "  gl_Position = gl_ProjectionMatrix * ev;\n"
@@ -155,7 +170,8 @@ static char const* const vlFragment =
     "uniform vec4 base; uniform vec3 dir0; uniform vec3 dir1; uniform vec3 diff0; uniform vec3 diff1;\n"
     "uniform vec4 dock; uniform float spec; uniform int fogOn; uniform int debugShadow; uniform int cel;\n"
     "uniform sampler2DShadow shadowMap; uniform int shadowOn; uniform float shadowTexel;\n"
-    "varying vec3 n; varying vec3 v; varying vec3 eye; varying vec4 sc; varying float fogz;\n"
+    "varying vec3 n; varying vec3 v; varying vec3 eye; varying vec4 sc; varying float fogz; varying vec3 sp; varying vec3 sn;\n"
+    "uniform int dmgCount; uniform vec4 dmg[24]; uniform vec4 dmgDir[24]; uniform vec2 dmgInfo[24];\n"
     "float lit(float ndl) {\n"
     "  if (shadowOn == 0) return 1.0;\n"
     "  vec3 p = sc.xyz / sc.w;\n"
@@ -204,6 +220,27 @@ static char const* const vlFragment =
     "  }\n"
     /* a hard, cool rim of light just inside the silhouette, so a
        ship's outline still reads against black space where the ink can't */
+    /* PC VR 0.29: scorch marks where the ship has been hit - darkened,
+       ragged-edged patches that stay, with an ember glow for a few seconds
+       after a fresh hit */
+    "  if (dmgCount > 0 && !(useTex != 0 && replace != 0)) {\n"
+    /* each mark burns the hull around the shot's line of flight, on the
+       surfaces that faced the shot, from where it met the collision box on */
+    "    float burn = 0.0; float heat = 0.0; vec3 N2 = normalize(sn);\n"
+    "    for (int i = 0; i < 24; i++) {\n"
+    "      if (i >= dmgCount) break;\n"
+    "      vec3 dd = dmgDir[i].xyz; vec3 d3 = sp - dmg[i].xyz; float t = dot(d3, dd);\n"
+    "      vec3 q = d3 - t * dd; float d = length(q); float s = 1.0 / dmg[i].w;\n"
+    "      float jag = 0.78 + 0.22 * sin(q.x * 23.0 * s + q.y * 17.0 * s) * sin(q.z * 19.0 * s + q.x * 11.0 * s);\n"
+    "      float rr = dmg[i].w * jag;\n"
+    "      float facing = smoothstep(0.02, 0.25, -dot(N2, dd)) * step(-dmg[i].w, t);\n"
+    "      burn = max(burn, (1.0 - smoothstep(rr * 0.3, rr, d)) * dmgInfo[i].x * facing);\n"
+    "      heat = max(heat, (1.0 - smoothstep(0.0, rr * 0.45, d)) * dmgInfo[i].y * facing);\n"
+    "    }\n"
+    "    o.rgb = mix(o.rgb, o.rgb * 0.16 + vec3(0.02, 0.016, 0.013), burn * 0.88);\n"
+    "    o.rgb += vec3(1.0, 0.42, 0.08) * heat * 0.9;\n"
+
+    "  }\n"
     "  if (cel != 0 && !(useTex != 0 && replace != 0)) {\n"
     "    vec3 N = normalize(n); vec3 V = normalize(eye - v);\n"
     "    float r = 1.0 - abs(dot(N, V));\n"
@@ -283,7 +320,7 @@ static bool32 vlInit(void)
           && VL_LOAD(GetShaderiv) && VL_LOAD(GetShaderInfoLog) && VL_LOAD(CreateProgram)
           && VL_LOAD(AttachShader) && VL_LOAD(LinkProgram) && VL_LOAD(GetProgramiv)
           && VL_LOAD(GetProgramInfoLog) && VL_LOAD(UseProgram) && VL_LOAD(GetUniformLocation)
-          && VL_LOAD(Uniform1i) && VL_LOAD(Uniform1f) && VL_LOAD(Uniform2f) && VL_LOAD(Uniform3f) && VL_LOAD(Uniform4f)
+          && VL_LOAD(Uniform1i) && VL_LOAD(Uniform1f) && VL_LOAD(Uniform2f) && VL_LOAD(Uniform4fv) && VL_LOAD(Uniform2fv) && VL_LOAD(Uniform3f) && VL_LOAD(Uniform4f)
           && VL_LOAD(UniformMatrix4fv) && VL_LOAD(GenFramebuffers) && VL_LOAD(BindFramebuffer)
           && VL_LOAD(FramebufferTexture2D) && VL_LOAD(CheckFramebufferStatus)
           && VL_LOAD(ActiveTexture)))
@@ -328,6 +365,11 @@ static bool32 vlInit(void)
     vl.uShadowTexel = vl.GetUniformLocation(vl.program, "shadowTexel");
     vl.uDebug = vl.GetUniformLocation(vl.program, "debugShadow");
     vl.uCel = vl.GetUniformLocation(vl.program, "cel");
+    vl.uDmgCount = vl.GetUniformLocation(vl.program, "dmgCount");
+    vl.uDmg = vl.GetUniformLocation(vl.program, "dmg");
+    vl.uDmgDir = vl.GetUniformLocation(vl.program, "dmgDir");
+    vl.uDmgInfo = vl.GetUniformLocation(vl.program, "dmgInfo");
+    vl.uDmgMat = vl.GetUniformLocation(vl.program, "dmgMat");
     /* PC VR 0.28: the outline program (optional - cel bands work without it) */
     vs = vlCompile(VL_VERTEX_SHADER, vlOutlineVertex);
     fs = vlCompile(VL_FRAGMENT_SHADER, vlOutlineFragment);
@@ -447,6 +489,20 @@ bool32 vrLitBegin(void)
         }
         vl.Uniform1i(vl.uDebug, debug);
     }
+    /* PC VR 0.29: scorch marks, in the ship's own space - this part's
+       modelview taken back through the ship's */
+    if (vl.dmgCount > 0)
+    {
+        real32 mvNow[16], partToShip[16];
+
+        glGetFloatv(GL_MODELVIEW_MATRIX, mvNow);
+        vlMul(partToShip, vl.shipMvInv, mvNow);
+        vl.UniformMatrix4fv(vl.uDmgMat, 1, 0, partToShip);
+        vl.Uniform4fv(vl.uDmg, vl.dmgCount, vl.dmg);
+        vl.Uniform4fv(vl.uDmgDir, vl.dmgCount, vl.dmgDir);
+        vl.Uniform2fv(vl.uDmgInfo, vl.dmgCount, vl.dmgInfo);
+    }
+    vl.Uniform1i(vl.uDmgCount, vl.dmgCount);
     vl.inUse = TRUE;
     vrLitMaterial();
     return TRUE;
@@ -491,22 +547,52 @@ void vrLitEnd(void)
 static GLboolean vlOutlineCullWas;
 static GLint vlOutlineCullFaceWas;
 
-bool32 vrLitOutlineBegin(void)
+bool32 vrLitOutlineBegin(real32 partRadius)
 {
     GLint viewport[4];
+    real32 proj[16], mv[16], radius, eyeZ, pixels, fade;
 
     if (vrEyeLightingMode() < 3 || !vl.ok || !vl.outlineOk)
     {
         return FALSE;
     }
     glGetIntegerv(GL_VIEWPORT, viewport);
+    /* PC VR 0.29: lines scale with how big the ship is on screen, and are
+       left off altogether when it is small - a fixed width turned distant
+       fighters into black blots */
+    glGetFloatv(GL_PROJECTION_MATRIX, proj);
+    if (vl.shipRadius > 0.0f)
+    {
+        radius = vl.shipRadius;
+        eyeZ = vl.shipEyeZ;
+    }
+    else
+    {
+        glGetFloatv(GL_MODELVIEW_MATRIX, mv);
+        radius = partRadius;
+        eyeZ = mv[14];
+    }
+    if (eyeZ > -1.0f)
+    {
+        eyeZ = -1.0f;
+    }
+    pixels = radius * proj[5] / -eyeZ * (real32)viewport[3] * 0.5f;   /* radius on screen */
+    fade = (pixels - VL_OUTLINE_MIN_PX) / VL_OUTLINE_FULL_PX;
+    if (fade <= 0.08f)
+    {
+        return FALSE;
+    }
+    if (fade > 1.0f)
+    {
+        fade = 1.0f;
+    }
     vlOutlineCullWas = glIsEnabled(GL_CULL_FACE);
     glGetIntegerv(GL_CULL_FACE_MODE, &vlOutlineCullFaceWas);
     glEnable(GL_CULL_FACE);
     glCullFace(GL_FRONT);
     vl.UseProgram(vl.outline);
     /* about 1.5 px on a monitor, scaled up for the headset's denser pixels */
-    vl.Uniform1f(vl.uOutWidth, vrCelOutlineWidth());
+    vl.Uniform1f(vl.uOutWidth, vrCelOutlineWidth() * fade);
     vl.Uniform2f(vl.uOutViewport, (real32)viewport[2], (real32)viewport[3]);
     vl.Uniform3f(vl.uOutInk, 0.035f, 0.04f, 0.055f);
     vl.Uniform1i(vl.uOutFog, glIsEnabled(GL_FOG) ? 1 : 0);
@@ -548,6 +634,61 @@ void vrLitShipMatrix(real32 const* world)
     vlMul(m, vl.lightViewProj, invView);
     vlMul(vl.shadowMat, bias, m);
     vl.shadowMatValid = TRUE;
+}
+
+/* PC VR 0.29: the size of the ship whose parts are about to be drawn (its
+   collision sphere), with the modelview already holding its position - or 0
+   for anything that isn't a ship. The ink lines are sized from it. */
+void vrLitShipSize(real32 radius)
+{
+    real32 mv[16];
+
+    vl.shipRadius = radius;
+    vl.dmgCount = 0;
+    if (radius > 0.0f)
+    {
+        glGetFloatv(GL_MODELVIEW_MATRIX, mv);
+        vl.shipEyeZ = mv[14];
+        if (!vlInvertAffine(vl.shipMvInv, mv))
+        {
+            vl.shipRadius = 0.0f;
+        }
+    }
+}
+
+/*-----------------------------------------------------------------------------
+    Name        : vrLitShipDamage
+    Description : PC VR 0.29 - the scorch marks of the ship about to be drawn
+                  (call after vrLitShipSize). Packed once per ship per eye.
+----------------------------------------------------------------------------*/
+void vrLitShipDamage(void *ship)
+{
+    hdmark const *marks;
+    sdword count, i;
+
+    vl.dmgCount = 0;
+    if (vl.shipRadius <= 0.0f || ship == NULL || vrEyeLightingMode() <= 0)
+    {
+        return;
+    }
+    hdTestInject((struct Ship *)ship);
+    marks = hdMarks((struct Ship *)ship, &count);
+    for (i = 0; i < count; i++)
+    {
+        real32 age = universe.totaltimeelapsed - marks[i].hitTime;
+
+        vl.dmg[i * 4 + 0] = marks[i].x;
+        vl.dmg[i * 4 + 1] = marks[i].y;
+        vl.dmg[i * 4 + 2] = marks[i].z;
+        vl.dmg[i * 4 + 3] = marks[i].radius > 0.01f ? marks[i].radius : 0.01f;
+        vl.dmgDir[i * 4 + 0] = marks[i].dx;
+        vl.dmgDir[i * 4 + 1] = marks[i].dy;
+        vl.dmgDir[i * 4 + 2] = marks[i].dz;
+        vl.dmgDir[i * 4 + 3] = 0.0f;
+        vl.dmgInfo[i * 2 + 0] = marks[i].strength;
+        vl.dmgInfo[i * 2 + 1] = (age >= 0.0f && age < 3.0f) ? 1.0f - age / 3.0f : 0.0f;
+    }
+    vl.dmgCount = count;
 }
 
 /* the start of each eye: the shadow matrix must be rebuilt for it */

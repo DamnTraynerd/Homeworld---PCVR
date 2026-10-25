@@ -56,6 +56,10 @@ udword vrWorldGameCameraAge(void);
 /* Returns TRUE when this hand acquired a different non-null hover target,
    allowing the OpenXR layer to provide a small haptic tick. */
 bool32 vrWorldSetRay(sdword hand, real32 const origin[3], real32 const dir[3], bool32 valid);
+/* PC VR 0.29: the head, for sound - where it is in the game world and which
+   way it faces (tracking-space metres / unit directions in) */
+void vrWorldSetHead(real32 const pos[3], real32 const fwd[3], real32 const right[3], bool32 valid);
+bool32 vrWorldListener(void* pos, void* fwd, void* right);   /* vector* each, or NULL */
 
 /* TRUE when the given hand's ray currently points at a targetable object */
 bool32 vrWorldHandHasTarget(sdword hand);

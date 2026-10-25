@@ -7,6 +7,9 @@
 =============================================================================*/
 
 #include "SoundEvent.h"
+#if defined(HW_ENABLE_VR)
+#include "vrworld.h"
+#endif
 
 #include <math.h>
 
@@ -1098,7 +1101,7 @@ void soundEventUpdate(void)
             // play the derelict ambience here
             pDerelict = (Derelict *)ship;
 
-            dist = (real32)fsqrt(pDerelict->cameraDistanceSquared);
+            dist = (real32)fsqrt(seDistSqr(pDerelict));
 
             if (dist < nearestShipDistance)
             {
@@ -1169,7 +1172,7 @@ void soundEventUpdate(void)
 
 		// ok, now we're into the SHIP stuff
         shipclass = ship->staticinfo->shipclass;
-        dist = (real32)fsqrt(ship->cameraDistanceSquared);
+        dist = (real32)fsqrt(seDistSqr(ship));
 		
 		// a little hack here so that these ships have reasonable volume curves
 		if (ship->shiptype == MiningBase)
@@ -2093,9 +2096,9 @@ void SEupdateShipRange(void)
 
         shipclass = ship->staticinfo->shipclass;
 
-        if (SEinrangeSqr(shipclass, ship->cameraDistanceSquared))
+        if (SEinrangeSqr(shipclass, seDistSqr(ship)))
 		{
-			ship->soundevent.distance = (real32)fsqrt(ship->cameraDistanceSquared);
+			ship->soundevent.distance = (real32)fsqrt(seDistSqr(ship));
 			
 			ship->soundevent.coverage = rndComputeOverlap(ship, 1.0);	// make 1.0 tweakable in a script
 	
@@ -3009,6 +3012,31 @@ void soundEventStopTrack(sdword tracknum, real32 fadetime)
     Return      :
 ----------------------------------------------------------------------------*/
 
+/*-----------------------------------------------------------------------------
+    Name        : seDistSqr
+    Description : PC VR 0.29 - squared distance used for a sound's volume. In
+                  the headset, the nearer of the game camera and the player's
+                  head, so zooming in close to a ship makes it louder (and
+                  zooming out never makes a battle quieter than before).
+----------------------------------------------------------------------------*/
+real32 seDistSqr(void *spaceObj)
+{
+    SpaceObj *obj = (SpaceObj *)spaceObj;
+    real32 cam = obj->cameraDistanceSquared;
+#if defined(HW_ENABLE_VR)
+    vector head, d;
+    real32 h;
+
+    if (vrWorldListener(&head, NULL, NULL))
+    {
+        vecSub(d, obj->posinfo.position, head);
+        h = vecMagnitudeSquared(d);
+        return h < cam ? h : cam;
+    }
+#endif
+    return cam;
+}
+
 sword getPanAngle(vector WorldVector, real32 objsize, real32 distance)
 {
     vector CameraToPoint;
@@ -3026,7 +3054,26 @@ sword getPanAngle(vector WorldVector, real32 objsize, real32 distance)
 	{
 		return ((sword)SOUND_PAN_CENTER);
 	}
-	
+	#if defined(HW_ENABLE_VR)
+    /* PC VR 0.29: pan from where the head faces, not the orbit camera -
+       turn your head and the sound moves between the ears */
+    {
+        vector head, fwd, right, rel;
+
+        if (vrWorldListener(&head, &fwd, &right))
+        {
+            real32 x, y;
+
+            vecSub(rel, WorldVector, head);
+            x = vecDotProduct(rel, right);
+            y = vecDotProduct(rel, fwd);
+            real32 a = (real32)(atan2(x, y) * PI_UNDER_180);
+
+            return (sword)(a > 179.0f ? 179.0f : (a < -179.0f ? -179.0f : a));
+        }
+    }
+#endif
+
 	vecSub(CameraToPoint, WorldVector, mrCamera->eyeposition);
     vecSub(CameraLookAt, mrCamera->lookatpoint, mrCamera->eyeposition);
 

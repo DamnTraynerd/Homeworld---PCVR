@@ -2,9 +2,32 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.28.1"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.29"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.29 — battle damage, groups, task bar, sound
+- **Battle damage that lasts**: where shots and missiles hit a ship, the
+  hull keeps a dark scorch mark, burnt along the line the shot came in on;
+  fresh hits glow orange for a few seconds and nearby hits merge into
+  bigger burns (up to 24 per ship). Repairs and docking still clear fire
+  and smoke, but the marks stay through missions, hyperspace and saved
+  games (each save gets a small .dmg file beside it). Shown with hull
+  lighting Smooth, Shadows or Cel shaded.
+- **Groups on the tablet**: Ships and Fleet tabs have group numbers 1-9
+  showing how many ships each holds (dim when empty); tap one to select
+  it, tap **Set** under it to make the current selection that group.
+- **Task bar only from the tablet**: it no longer pops up when you look
+  at the bottom of the view. Orders tab -> Open / Close task bar.
+- **Shorter pointer**: the controller beam is 90 cm (or shorter, to what
+  it's on); past that a faint thread runs on to the ship you're aiming at.
+- **Bigger cutscene screen**: 5.5 m wide, up from 4.2 m.
+- **Sound follows your head**: panning goes by where you're looking, and
+  volume by how close you are to a ship in the scaled world, so zooming
+  in makes a ship louder.
+- **Cel shaded, small ships**: ink lines get thinner as ships get smaller
+  on screen and stop below about 20 pixels, so distant fighters keep
+  their colours instead of going black.
 
 ## 0.28.1 — Floating HUD switch removed
 - The **Floating HUD** setting is gone from the Display tab. Setting it to

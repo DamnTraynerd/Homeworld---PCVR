@@ -100,6 +100,7 @@ extern bool32 gameIsRunning;                                //Globals.c
                                        the list, so filling it here first would
                                        overflow the array */
 #define VRW_RAY_LENGTH     100000.0f
+#define VRW_POINTER_LENGTH 0.9f       /* PC VR 0.29: drawn pointer, metres */
 #define VRW_CURSOR_MIN     400.0f   /* nearest the cursor may sit: 50 units is
                                        5cm of hologram, i.e. inside the hand */
 /* PC VR 0.15.2: the periodic VRDBG dumps are opt-in (HW_VR_DEBUG=1); off,
@@ -1885,6 +1886,42 @@ real32 vrWorldHandHitDistance(sdword hand)
         return -1.0f;
     }
     return vrw.ray[hand].hoverT / vrw.scale;
+}
+
+/*-----------------------------------------------------------------------------
+    PC VR 0.29: the listener. Sound is panned from where the player's head
+    faces and faded by how far the head is from each ship, both in the game
+    world - so turning the head moves sounds between the ears, and zooming
+    in close to a ship makes it louder.
+----------------------------------------------------------------------------*/
+static struct
+{
+    bool32 valid;
+    vector pos, fwd, right;
+} vrwHead;
+
+void vrWorldSetHead(real32 const pos[3], real32 const fwd[3], real32 const right[3], bool32 valid)
+{
+    vrwHead.valid = valid && vrw.worldValid;
+    if (!vrwHead.valid)
+    {
+        return;
+    }
+    vrwLocalToWorld(pos, &vrwHead.pos);
+    vrwLocalDirToWorld(fwd, &vrwHead.fwd);
+    vrwLocalDirToWorld(right, &vrwHead.right);
+}
+
+bool32 vrWorldListener(void* posOut, void* fwdOut, void* rightOut)
+{
+    if (!vrwHead.valid || !vrw.worldValid || vrWorldSensorsActive())
+    {
+        return FALSE;
+    }
+    if (posOut != NULL)   *(vector*)posOut = vrwHead.pos;
+    if (fwdOut != NULL)   *(vector*)fwdOut = vrwHead.fwd;
+    if (rightOut != NULL) *(vector*)rightOut = vrwHead.right;
+    return TRUE;
 }
 
 void vrWorldSetRayLimit(sdword hand, real32 metres)
@@ -5118,7 +5155,7 @@ void vrWorldDrawOverlays(void)
     {
         vrwray const* ray = &vrw.ray[hand];
         vector end;
-        real32 length;
+        real32 length, threadTo = 0.0f;     /* PC VR 0.29: faint thread past the tip */
         color rayColor;
 
         if (!ray->valid)
@@ -5176,8 +5213,24 @@ void vrWorldDrawOverlays(void)
         }
         else
         {
-            length = ray->hover != NULL && ray->hoverT > 0.0f
-                   ? ray->hoverT : (2.5f * vrw.scale);
+            /* PC VR 0.29: a short pointer - 0.9 m, or less when it meets
+               something nearer. Past that, only a faint thread runs on to
+               the ship it is on, so aiming far away still reads. (Was 2.5 m,
+               or all the way to whatever it touched.) */
+            real32 shortLen = VRW_POINTER_LENGTH * vrw.scale;
+
+            length = shortLen;
+            if (ray->hover != NULL && ray->hoverT > 0.0f)
+            {
+                if (ray->hoverT <= shortLen)
+                {
+                    length = ray->hoverT;
+                }
+                else
+                {
+                    threadTo = ray->hoverT;
+                }
+            }
         }
         end.x = ray->origin.x + ray->dir.x * length;
         end.y = ray->origin.y + ray->dir.y * length;
@@ -5190,6 +5243,17 @@ void vrWorldDrawOverlays(void)
             rayColor = ok ? VRW_GUARD_COLOR : colRGB(150, 150, 160);
         }
         primLine3(&ray->origin, &end, rayColor);
+        if (threadTo > length)
+        {
+            vector threadEnd;
+            color faint = colRGB(colRed(rayColor) * 30 / 100, colGreen(rayColor) * 30 / 100,
+                                 colBlue(rayColor) * 30 / 100);
+
+            threadEnd.x = ray->origin.x + ray->dir.x * threadTo;
+            threadEnd.y = ray->origin.y + ray->dir.y * threadTo;
+            threadEnd.z = ray->origin.z + ray->dir.z * threadTo;
+            primLine3(&end, &threadEnd, faint);
+        }
 
         /* PC VR 0.20: a shield at the tip while the guard (shoulder) button
            is held - violet over something the selection can guard */

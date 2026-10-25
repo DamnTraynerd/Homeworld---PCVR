@@ -7,6 +7,9 @@
 =============================================================================*/
 
 #include "TaskBar.h"
+#if defined(HW_ENABLE_VR)
+#include "vr.h"
+#endif
 
 #include <stdlib.h>
 #include <stdio.h>
@@ -203,6 +206,12 @@ udword tbBumperProcess(regionhandle region, smemsize ID, udword event, udword da
 
     if (event == RPE_Enter)
     {                                                       //if just entering region
+#if defined(HW_ENABLE_VR)
+        /* PC VR 0.29: in the headset the bar opens from the tablet only; a
+           laser sweeping past the bottom of the screen used to bump it */
+        if (vrActive() && !tbForceTaskbarVar)
+            return 0;
+#endif
         tbSetupHyperspace();
 
         if((tutorial==TUTORIAL_ONLY) && !tutEnable.bTaskbarOpen)

@@ -2710,6 +2710,9 @@ void rndMainViewRenderFunction(Camera *camera)
     {
         spaceobj = (SpaceObj *)listGetStructOfNode(objnode);
         dbgAssertOrIgnore(spaceobj->renderlink.belongto != NULL);
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+        vrLitShipSize(0.0f);                        /* PC VR 0.29: set again below for ships */
+#endif
 
         g_WireframeHack = FALSE;
 
@@ -2825,6 +2828,8 @@ dontdraw:
                                 glMultMatrixf((float *)&coordMatrixForGL);//ship's rotation matrix
 #if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
                                 vrLitShipMatrix((real32 const*)&coordMatrixForGL);
+                                vrLitShipSize(shipStaticInfo->staticheader.staticCollInfo.approxcollspheresize);
+                                vrLitShipDamage(spaceobj);
 #endif
 #ifdef HW_ENABLE_VR
                                 vrDebugRenderObject(OBJ_ShipType,

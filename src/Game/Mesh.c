@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <math.h>      /* PC VR 0.29: sqrt for the ink-line sizing */
 
 #if !defined _MSC_VER
 #include <strings.h>
@@ -2282,7 +2283,18 @@ void meshObjectRenderLit(polygonobject *object, materialentry *materials, sdword
         vrLitEnd();
         /* PC VR 0.28: cel ink outline - the hull's back faces again, pushed out
            along smooth normals where the mesh has them */
-        if (!bFade && vrLitOutlineBegin())
+        real32 partRadius = 0.0f;
+        sdword iv0;
+
+        for (iv0 = 0; vrEyeLightingMode() >= 3 && iv0 < object->nVertices; iv0++)
+        {
+            real32 r2 = vertexList[iv0].x * vertexList[iv0].x + vertexList[iv0].y * vertexList[iv0].y
+                      + vertexList[iv0].z * vertexList[iv0].z;
+
+            partRadius = r2 > partRadius ? r2 : partRadius;
+        }
+        partRadius = (real32)sqrt(partRadius);
+        if (!bFade && vrLitOutlineBegin(partRadius))
         {
             polygon = object->pPolygonList;
             glBegin(GL_TRIANGLES);

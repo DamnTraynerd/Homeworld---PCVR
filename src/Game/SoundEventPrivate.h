@@ -166,6 +166,7 @@ sword SEgetAngleToCamera(Ship *ship);
 sdword GetPatch(SFXLUT *lut, sdword object, sdword event);
 real32 SEsilence(void);
 
+real32 seDistSqr(void *spaceObj);   /* PC VR 0.29: listener distance for sound (a SpaceObj) */
 sword getPanAngle(vector WorldVector, real32 objsize, real32 distance);	/* Returns an angle to the object from the camera: 0 ahead, 90 right, -90 left, 179/-179 behind */
 
 void SEstopsoundhandle(sdword *shandle, real32 fadetime);

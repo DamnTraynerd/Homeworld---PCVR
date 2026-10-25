@@ -72,7 +72,9 @@ sdword vrEyeLightingMode(void);
 bool32 vrLitBegin(void);
 void vrLitMaterial(void);
 void vrLitEnd(void);
-bool32 vrLitOutlineBegin(void);          /* PC VR 0.28: cel ink lines */
+bool32 vrLitOutlineBegin(real32 partRadius);   /* PC VR 0.28: cel ink lines; 0.29: sized */
+void vrLitShipSize(real32 radius);          /* PC VR 0.29: ship about to be drawn, or 0 */
+void vrLitShipDamage(void *ship);           /* PC VR 0.29: its scorch marks (a Ship*) */
 void vrLitOutlineEnd(void);
 real32 vrCelOutlineWidth(void);
 void vrLitShipMatrix(real32 const* world);

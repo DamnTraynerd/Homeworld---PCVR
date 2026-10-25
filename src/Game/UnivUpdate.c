@@ -6,6 +6,7 @@
     Copyright Relic Entertainment, Inc.  All rights reserved.
 =============================================================================*/
 
+#include "HullDamage.h"
 #include "UnivUpdate.h"
 
 #include <math.h>
@@ -3198,6 +3199,16 @@ nobulletmasstransfer:
     else
         fatalHit = ApplyDamageToTarget(target,damagetaken,bullet->soundType,DEATH_Killed_By_Dead_Player,99);
 
+    // PC VR 0.29: remember where it struck, for scorch marks on the hull
+    if (target->objtype == OBJ_ShipType && collideLineDist > 0.0f && !fatalHit)
+    {
+        vector struck;
+
+        vecScalarMultiply(struck, bullet->bulletheading, collideLineDist);
+        vecAddTo(struck, bullet->posinfo.position);
+        hdHit((Ship *)target, &struck, &bullet->bulletheading, damagetaken);
+    }
+
     //delete the bullet effect
 #if ETG_DISABLEABLE
     if (bullet->effect != NULL && etgEffectsEnabled && bullet->bulletType != BULLET_Beam)
@@ -3382,6 +3393,23 @@ void univMissileCollidedWithTarget(SpaceObjRotImpTarg *target,StaticHeader *targ
         fatalHit = ApplyDamageToTarget(target,damagetaken,missile->soundType,DEATH_Killed_By_Player,missileowner->playerowner->playerIndex);
     else
         fatalHit = ApplyDamageToTarget(target,damagetaken,missile->soundType,DEATH_Killed_By_Dead_Player,99);
+
+    // PC VR 0.29: remember where it struck, for scorch marks on the hull
+    if (target->objtype == OBJ_ShipType && !fatalHit)
+    {
+        vector struck, heading;
+
+        vector along;
+
+        struck = missile->posinfo.position;
+        matGetVectFromMatrixCol3(heading, missile->rotinfo.coordsys);
+        if (collideLineDist > 0.0f)
+        {
+            vecScalarMultiply(along, heading, collideLineDist);
+            vecAddTo(struck, along);
+        }
+        hdHit((Ship *)target, &struck, &heading, damagetaken);
+    }
 
     if (missile->hitEffect != NULL)
     {
@@ -6548,6 +6576,7 @@ void univRemoveShipReferences(Ship *ship)
 ----------------------------------------------------------------------------*/
 void univFreeShipContents(Ship *ship)
 {
+    hdShipGone(ship);                           // PC VR 0.29: forget its scorch marks
     udword i;
 
     univRemoveShipReferences(ship);

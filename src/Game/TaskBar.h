@@ -143,5 +143,6 @@ void tbSensorsHook(void);
 
 //bump up the taskbar
 void tbForceTaskbar(bool32 On);
+extern bool32 tbTaskBarActive;          /* PC VR 0.29: read by the tablet */
 
 #endif
