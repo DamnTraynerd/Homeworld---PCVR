@@ -2140,7 +2140,7 @@ void meshObjectRenderLit(polygonobject *object, materialentry *materials, sdword
 
     rndLightingEnable(FALSE);
 #if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
-    perPixel = vrLitBegin();
+    perPixel = vrLitBegin(&object->pVertexList[0].x, object->nVertices, sizeof(vertexentry), object);
 #endif
 
     vertexList = object->pVertexList;                       //get base of vertex list

@@ -19,6 +19,7 @@
 #include "Randy.h"
 #include "SinglePlayer.h"
 #include "ETG.h"
+#include "HullDamage.h"
 
 
 #define DMG_WORLDSPACE 1
@@ -482,6 +483,8 @@ void dmgShipThink(Ship* ship)
     {
         return;
     }
+
+    hdEffectsThink(ship);               /* PC VR 0.30: smoke, fire, sparks at battle damage */
 
     shipstaticinfo = ship->staticinfo;
 

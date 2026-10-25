@@ -3852,7 +3852,8 @@ static void vrShipListLayout(vrcard const* card, bool32 draw)   /* Ships tab */
 #define VR_SET_BLOOM       13   /* PC VR 0.25 */
 #define VR_SET_LIGHTING    14   /* PC VR 0.26 */
 #define VR_SET_TEXTURES    15   /* PC VR 0.27 */
-#define VR_SET_COUNT       16
+#define VR_SET_DAMAGE      16   /* PC VR 0.30 */
+#define VR_SET_COUNT       17
 
 typedef struct {
     char const* key;            /* in vrsettings.cfg */
@@ -3879,6 +3880,7 @@ static vrsettingdef const vrSettingDefs[VR_SET_COUNT] = {
     { "bloom",       "Glow (bloom)", 3, 1, { "Off", "Low", "High" } },
     { "lighting",    "Hull lighting", 4, 2, { "Classic", "Smooth", "Shadows", "Cel shaded" } },
     { "textures",    "Textures",     3, 1, { "Original", "HD", "Illustrated" } },
+    { "battle_damage", "Battle damage", 2, 0, { "On", "Off" } },
 };
 
 static sdword vrSettings[VR_SET_COUNT];
@@ -4075,7 +4077,7 @@ static sdword const vrComfortSettings[] = {
 };
 static sdword const vrDisplaySettings[] = {
     VR_SET_RANGE, VR_SET_MIRROR, VR_SET_MSAA,
-    VR_SET_FPS, VR_SET_BLOOM, VR_SET_LIGHTING, VR_SET_TEXTURES
+    VR_SET_FPS, VR_SET_BLOOM, VR_SET_LIGHTING, VR_SET_TEXTURES, VR_SET_DAMAGE
 };
 
 static void vrSettingsTabLayout(vrcard const* card, bool32 draw)
@@ -7091,6 +7093,12 @@ real32 vrEyePixelsPerDegree(void)
 /* PC VR 0.26: the hull lighting wanted in the eye pass in progress - 0
    classic (or not in an eye pass), 1 smooth, 2 smooth with shadows,
    3 (PC VR 0.28) cel shaded: banded light, shadows, rim light, ink lines */
+/* PC VR 0.30: battle damage decals shown (tablet Display -> Battle damage) */
+bool32 vrBattleDamageShown(void)
+{
+    return vrSettings[VR_SET_DAMAGE] == 0;
+}
+
 sdword vrEyeLightingMode(void)
 {
     /* test aid: HW_TEST_FLATLIT=<0-3> applies a lighting mode to the flat

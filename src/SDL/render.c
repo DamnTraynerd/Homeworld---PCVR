@@ -82,6 +82,7 @@
 #include "gl4esinit.h"
 #endif
 #include "vr.h"
+#include "HullDamage.h"
 #include "vrworld.h"
 #endif
 
@@ -3360,6 +3361,9 @@ renderDefault:
         }
         objnode = objnode->next;
     }
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+    hdfxRender();                       /* PC VR 0.30: sparks and arcs at battle damage */
+#endif
 
     //
     // minor renderlist (asteroid0 list)

@@ -2,9 +2,33 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.29"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.30"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.30 — battle damage decals, repairs, smoke, fire and sparks
+- **Damage decals**: hits now leave painted damage on the hull, lit with
+  it: gun hits leave scorched pits, missiles and heavy shells blast holes
+  with the frame showing through, ion beams melt gouges with heat-tinted
+  edges, and a spot hit again and again becomes buckled, torn plating.
+  Fresh hits glow for a few seconds. The old plain scorch marks are gone.
+- **Repairs show**: as a ship gets health back (repair corvettes, docking,
+  the Mothership), its marks are patched over oldest first with scrap
+  plates in mismatched greys, welded and riveted, over the same spot. At
+  full health every mark is patched. A new hit on a patch tears it open.
+- **Smoke, fire and sparks** at the worst damage that hasn't been repaired:
+  missile holes and heavy damage burn and smoke and spit bursts of hot
+  sparks that cool from white to orange; beam gouges crackle with blue-white
+  electrical arcs. They stop when the mark is patched. Up to 6 burning
+  marks on big ships, fewer on small ones.
+- **More marks**: up to 64 on the Mothership, carriers and destroyers, 32
+  on frigates, 16 on corvettes, 8 on fighters (was 24 on everything). Each
+  part of a ship only checks the marks near it, so it costs no more to draw.
+- **Battle damage: On / Off** on the Display tab. Off hides the marks and
+  effects; hits are still recorded, so turning it back on shows them all.
+- The art is in the HD folder (damage_decals.png, damage_repaired.png,
+  damage_glow.png) - paint over it to make your own; the README explains
+  the layout. Saved games from 0.29 keep their marks.
 
 ## 0.29 — battle damage, groups, task bar, sound
 - **Battle damage that lasts**: where shots and missiles hit a ship, the

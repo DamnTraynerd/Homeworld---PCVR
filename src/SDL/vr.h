@@ -69,12 +69,13 @@ bool32 vrBloomApply(unsigned int srcTex, int w, int h, unsigned int dstFbo, int 
 void vrBloomCaptureBackground(unsigned int srcFbo, int w, int h, unsigned int format);
 void vrEyeBackgroundDone(void);
 sdword vrEyeLightingMode(void);
-bool32 vrLitBegin(void);
+bool32 vrLitBegin(real32 const* vertices, sdword count, sdword stride, void const* part);  /* PC VR 0.30: the part's vertices, for culling marks */
 void vrLitMaterial(void);
 void vrLitEnd(void);
 bool32 vrLitOutlineBegin(real32 partRadius);   /* PC VR 0.28: cel ink lines; 0.29: sized */
 void vrLitShipSize(real32 radius);          /* PC VR 0.29: ship about to be drawn, or 0 */
 void vrLitShipDamage(void *ship);           /* PC VR 0.29: its scorch marks (a Ship*) */
+bool32 vrBattleDamageShown(void);           /* PC VR 0.30: Display -> Battle damage On */
 void vrLitOutlineEnd(void);
 real32 vrCelOutlineWidth(void);
 void vrLitShipMatrix(real32 const* world);

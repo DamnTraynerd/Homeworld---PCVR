@@ -14,8 +14,11 @@
     The save itself is untouched, so saves stay compatible both ways; a save
     without the .dmg file just loads clean hulls.
 
-    Repairs and docking clear the game's own fire and smoke as before (they
-    follow the ship's health); the scorch marks stay.
+    PC VR 0.30: marks are drawn as decals (gun, missile, beam, or heavy for
+    merged hits). Health the ship regains - repair corvettes, docking, the
+    Mothership - pays off the marks oldest first, and a paid-off mark is
+    shown patched over with scrap plate; at full health they all are. A new
+    hit on a patch tears it open again.
 =============================================================================*/
 
 #include <stdio.h>
@@ -29,18 +32,29 @@
 #include "Matrix.h"
 #include "File.h"
 #include "Debug.h"
+#include "ClassDefs.h"
 #include <SDL2/SDL.h>
 
 #define HD_TABLE_SIZE   4096            /* power of two, >> ships alive */
 #define HD_TOMBSTONE    ((Ship *)(intptr_t)-1)
-#define HD_FILE_MAGIC   "HWDMG002"
+#define HD_FILE_MAGIC   "HWDMG003"
+#define HD_FILE_MAGIC2  "HWDMG002"          /* 0.29 files: no kinds, nothing repaired */
 
 typedef struct
 {
     Ship *ship;
     sdword count;
+    real32 lastHealth;                  /* PC VR 0.30: to see repairs happen */
     hdmark mark[HD_MARKS];
+    real32 nextSmoke[HD_MARKS];         /* PC VR 0.30: effect timers (not saved) */
+    real32 nextFx[HD_MARKS];
 } hdentry;
+
+/* the 0.29 mark, for reading old .dmg files */
+typedef struct
+{
+    real32 x, y, z, dx, dy, dz, radius, strength, hitTime;
+} hdmark2;
 
 static hdentry *hdTable[HD_TABLE_SIZE];
 static sdword hdLive = 0;
@@ -98,6 +112,7 @@ static hdentry **hdFind(Ship *ship, bool32 create)
         return NULL;
     }
     (*firstFree)->ship = ship;
+    (*firstFree)->lastHealth = ship->health;
     hdLive++;
     return firstFree;
 }
@@ -111,12 +126,34 @@ static hdentry **hdFind(Ship *ship, bool32 create)
                     box can sit some way off the hull)
                   damage - hit points it took
 ----------------------------------------------------------------------------*/
-void hdHit(Ship *ship, vector const *worldHit, vector const *worldDir, real32 damage)
+sdword hdCap(Ship *ship)
+{
+    switch (ship->staticinfo->shipclass)
+    {
+        case CLASS_Mothership:
+        case CLASS_HeavyCruiser:
+        case CLASS_Carrier:
+        case CLASS_Destroyer:   return 64;
+        case CLASS_Frigate:     return 32;
+        case CLASS_Corvette:    return 16;
+        case CLASS_Fighter:     return 8;
+        default:                return 16;
+    }
+}
+
+static void hdfxShipGone(Ship *ship);
+
+static real32 hdRand01(void)
+{
+    return (real32)(rand() % 10000) / 10000.0f;
+}
+
+void hdHit(Ship *ship, vector const *worldHit, vector const *worldDir, real32 damage, sdword kind)
 {
     hdentry **slot, *e;
     vector rel, local, dirLocal;
     real32 dirLen;
-    real32 shipR, r, maxR, maxHealth, weakest = 2.0f;
+    real32 shipR, r, maxR, maxHealth, weakest = 1e30f;
     sdword i, nearest = -1, weakestIndex = 0;
     real32 nearestD2 = 1e30f;
 
@@ -129,6 +166,7 @@ void hdHit(Ship *ship, vector const *worldHit, vector const *worldDir, real32 da
         return;
     }
     e = *slot;
+    hdRepairUpdate(ship);                       /* settle repairs made before this hit */
     shipR = ship->staticinfo->staticheader.staticCollInfo.approxcollspheresize;
     maxHealth = ship->staticinfo->maxhealth > 1.0f ? ship->staticinfo->maxhealth : 1.0f;
     vecSub(rel, *worldHit, ship->posinfo.position);
@@ -140,24 +178,35 @@ void hdHit(Ship *ship, vector const *worldHit, vector const *worldDir, real32 da
         return;
     }
     dirLocal.x /= dirLen; dirLocal.y /= dirLen; dirLocal.z /= dirLen;
+    /* a heavy shell punches a hole like a missile does */
+    if (kind == HD_GUN && damage > 0.04f * maxHealth)
+    {
+        kind = HD_MISSILE;
+    }
 
     /* bigger for heavier hits, measured against the ship's toughness */
     r = shipR * (0.06f + 0.16f * (damage / maxHealth > 0.25f ? 1.0f : damage / maxHealth * 4.0f));
-    maxR = shipR * 0.24f;
+    if (kind == HD_MISSILE && r < shipR * 0.1f)
+    {
+        r = shipR * 0.1f;
+    }
+    maxR = shipR * 0.3f;
     for (i = 0; i < e->count; i++)
     {
         hdmark *m = &e->mark[i];
         real32 dx = m->x - local.x, dy = m->y - local.y, dz = m->z - local.z;
         real32 d2 = dx * dx + dy * dy + dz * dz;
+        /* a patched mark is the first to go when the list is full, then the oldest */
+        real32 keep = (m->repaired ? 0.0f : 1e6f) + m->hitTime;
 
         if (d2 < nearestD2)
         {
             nearestD2 = d2;
             nearest = i;
         }
-        if (m->strength < weakest)
+        if (keep < weakest)
         {
-            weakest = m->strength;
+            weakest = keep;
             weakestIndex = i;
         }
     }
@@ -168,11 +217,31 @@ void hdHit(Ship *ship, vector const *worldHit, vector const *worldDir, real32 da
 
         if (nearestD2 < reach * reach)
         {
+            if (m->repaired)
+            {
+                /* the patch is torn open: fresh damage here, of this kind */
+                i = nearest;
+                goto fresh;
+            }
             m->strength += 0.06f + 2.0f * damage / maxHealth;
             m->strength = m->strength > 1.0f ? 1.0f : m->strength;
-            m->radius *= 1.02f;
-            m->radius = m->radius > maxR ? maxR : m->radius;
+            m->owed += damage;
             m->hitTime = universe.totaltimeelapsed;
+            if (m->merged < 255)
+            {
+                m->merged++;
+            }
+            /* a spot hit again and again becomes torn, buckled plating */
+            if (m->kind != HD_HEAVY && m->kind != HD_BEAM && (m->merged >= 4 || m->strength >= 0.9f))
+            {
+                m->kind = HD_HEAVY;
+                m->radius *= 1.25f;
+            }
+            else if (m->kind == HD_HEAVY)
+            {
+                m->radius *= 1.01f;
+            }
+            m->radius = m->radius > maxR ? maxR : m->radius;
             return;
         }
     }
@@ -184,7 +253,8 @@ void hdHit(Ship *ship, vector const *worldHit, vector const *worldDir, real32 da
             SDL_Log("Hull damage: %u marks made, %d ships marked", (unsigned)created, (int)hdLive);
         }
     }
-    i = e->count < HD_MARKS ? e->count++ : weakestIndex;
+    i = e->count < hdCap(ship) ? e->count++ : weakestIndex;
+fresh:
     e->mark[i].x = local.x;
     e->mark[i].y = local.y;
     e->mark[i].z = local.z;
@@ -195,6 +265,72 @@ void hdHit(Ship *ship, vector const *worldHit, vector const *worldDir, real32 da
     e->mark[i].strength = 0.45f + 2.0f * damage / maxHealth;
     e->mark[i].strength = e->mark[i].strength > 1.0f ? 1.0f : e->mark[i].strength;
     e->mark[i].hitTime = universe.totaltimeelapsed;
+    e->mark[i].spin = hdRand01() * 6.2831853f;
+    e->mark[i].owed = damage;
+    e->mark[i].kind = (ubyte)kind;
+    e->mark[i].variant = (ubyte)(rand() % 4);
+    e->mark[i].repaired = 0;
+    e->mark[i].merged = 1;
+    e->mark[i].surf = -1.0f;
+    e->nextSmoke[i] = 0.0f;
+    e->nextFx[i] = 0.0f;
+}
+
+/*-----------------------------------------------------------------------------
+    Name        : hdRepairUpdate
+    Description : PC VR 0.30 - health the ship has regained since last looked
+                  at pays off its marks, oldest first; a mark fully paid off
+                  is patched. At full health every mark is patched.
+----------------------------------------------------------------------------*/
+void hdRepairUpdate(Ship *ship)
+{
+    hdentry **slot = hdFind(ship, FALSE);
+    hdentry *e;
+    real32 gain, maxHealth;
+
+    if (slot == NULL)
+    {
+        return;
+    }
+    e = *slot;
+    if (getenv("HW_TEST_DAMAGE") != NULL)       /* test hits do no real damage: leave them be */
+    {
+        return;
+    }
+    maxHealth = ship->staticinfo->maxhealth - 0.01f;
+    gain = ship->health - e->lastHealth;
+    e->lastHealth = ship->health;
+    if (gain <= 0.0f && ship->health < maxHealth)
+    {
+        return;
+    }
+    while (gain > 0.0f || ship->health >= maxHealth)
+    {
+        sdword i, oldest = -1;
+
+        for (i = 0; i < e->count; i++)
+        {
+            if (!e->mark[i].repaired && (oldest < 0 || e->mark[i].hitTime < e->mark[oldest].hitTime))
+            {
+                oldest = i;
+            }
+        }
+        if (oldest < 0)
+        {
+            break;
+        }
+        if (ship->health >= maxHealth || gain >= e->mark[oldest].owed)
+        {
+            gain -= e->mark[oldest].owed;
+            e->mark[oldest].owed = 0.0f;
+            e->mark[oldest].repaired = 1;
+        }
+        else
+        {
+            e->mark[oldest].owed -= gain;
+            gain = 0.0f;
+        }
+    }
 }
 
 hdmark const *hdMarks(Ship *ship, sdword *count)
@@ -206,6 +342,7 @@ hdmark const *hdMarks(Ship *ship, sdword *count)
         *count = 0;
         return NULL;
     }
+    hdRepairUpdate(ship);
     *count = (*slot)->count;
     return (*slot)->mark;
 }
@@ -215,6 +352,7 @@ void hdShipGone(Ship *ship)
 {
     hdentry **slot = hdFind(ship, FALSE);
 
+    hdfxShipGone(ship);
     if (slot != NULL)
     {
         (*slot)->ship = HD_TOMBSTONE;
@@ -233,6 +371,7 @@ void hdClear(void)
         hdTable[i] = NULL;
     }
     hdLive = 0;
+    hdfxShipGone(NULL);                 /* PC VR 0.30: drop all arcs (they point at ships) */
 }
 
 static void hdSideName(char *out, size_t size, char const *saveFileName)
@@ -283,6 +422,7 @@ void hdLoad(char const *saveFileName)
     FILE *f;
     udword number;
     sdword count, matched = 0;
+    bool32 old;
     hdmark marks[HD_MARKS];
 
     hdClear();
@@ -291,16 +431,43 @@ void hdLoad(char const *saveFileName)
     {
         return;
     }
-    if (fread(magic, 1, 8, f) != 8 || memcmp(magic, HD_FILE_MAGIC, 8) != 0)
+    if (fread(magic, 1, 8, f) != 8 || (memcmp(magic, HD_FILE_MAGIC, 8) != 0 && memcmp(magic, HD_FILE_MAGIC2, 8) != 0))
     {
         fclose(f);
         return;
     }
+    old = memcmp(magic, HD_FILE_MAGIC2, 8) == 0;
     while (fread(&number, sizeof(number), 1, f) == 1 && fread(&count, sizeof(count), 1, f) == 1)
     {
         Node *node;
 
-        if (count < 0 || count > HD_MARKS || fread(marks, sizeof(hdmark), (size_t)count, f) != (size_t)count)
+        if (count < 0 || count > HD_MARKS)
+        {
+            break;
+        }
+        if (old)
+        {
+            hdmark2 m2[HD_MARKS];
+            sdword k;
+
+            if (fread(m2, sizeof(hdmark2), (size_t)count, f) != (size_t)count)
+            {
+                break;
+            }
+            memset(marks, 0, sizeof(marks));
+            for (k = 0; k < count; k++)
+            {
+                marks[k].x = m2[k].x; marks[k].y = m2[k].y; marks[k].z = m2[k].z;
+                marks[k].dx = m2[k].dx; marks[k].dy = m2[k].dy; marks[k].dz = m2[k].dz;
+                marks[k].radius = m2[k].radius; marks[k].strength = m2[k].strength;
+                marks[k].spin = (real32)k * 2.39996f;
+                marks[k].kind = m2[k].strength > 0.85f ? HD_HEAVY : HD_GUN;
+                marks[k].variant = (ubyte)(k % 4);
+                marks[k].merged = 1;
+                marks[k].surf = -1.0f;
+            }
+        }
+        else if (fread(marks, sizeof(hdmark), (size_t)count, f) != (size_t)count)
         {
             break;
         }
@@ -317,6 +484,7 @@ void hdLoad(char const *saveFileName)
                     sdword k;
 
                     (*slot)->count = count;
+                    (*slot)->lastHealth = ship->health;
                     memcpy((*slot)->mark, marks, sizeof(hdmark) * (size_t)count);
                     for (k = 0; k < count; k++)
                     {
@@ -362,7 +530,7 @@ void hdTestInject(struct Ship *ship)
         return;
     }
     hdMarks(ship, &count);
-    if (count >= want)
+    if (count >= want || count >= hdCap(ship))
     {
         return;
     }
@@ -384,6 +552,500 @@ void hdTestInject(struct Ship *ship)
     {
         vecScalarMultiply(hit, back, dist);
         vecAddTo(hit, origin);
-        hdHit(ship, &hit, &back, ship->staticinfo->maxhealth * (getenv("HW_TEST_DAMAGE_BIG") ? 0.3f : 0.01f + (rand() % 100) * 0.0008f));
+        sdword kind = rand() % 3;
+
+        hdHit(ship, &hit, &back, ship->staticinfo->maxhealth * (getenv("HW_TEST_DAMAGE_BIG") ? 0.3f : 0.01f + (rand() % 100) * 0.0008f), kind);
+        if (getenv("HW_TEST_REPAIR") != NULL)
+        {
+            hdentry **slot = hdFind(ship, FALSE);
+            sdword k;
+
+            for (k = 0; slot != NULL && k < (*slot)->count; k++)
+            {
+                (*slot)->mark[k].repaired = 1;
+            }
+        }
     }
 }
+
+/*=============================================================================
+    PC VR 0.30: effects at the marks. The worst few unrepaired marks on each
+    ship in view smoke and burn (the game's own capital-ship damage effect,
+    fired at the mark on a timer, as the game itself does at its damage
+    points), and spit sparks (missile holes, heavy damage) or crackle with
+    electrical arcs (beam gouges). All stop once a mark is patched.
+=============================================================================*/
+#if defined(HW_ENABLE_VR)
+#include "glinc.h"
+#include "ETG.h"
+#include "Damage.h"
+#include "render.h"
+#include "vr.h"
+#include "Mesh.h"
+#include "LOD.h"
+
+#define HDFX_SPARKS 1500
+#define HDFX_ARCS   96
+
+typedef struct { vector p, v; real32 born, life; } hdspark;
+typedef struct { Ship *ship; real32 pt[10][3]; sdword n; real32 until; } hdarc;
+
+static hdspark hdSparks[HDFX_SPARKS];
+static sdword hdSparkCount = 0;
+static hdarc hdArcs[HDFX_ARCS];
+static sdword hdArcCount = 0;
+static real32 hdfxLastTime = -1.0f;
+
+static void hdfxShipGone(Ship *ship)
+{
+    sdword i, n = 0;
+
+    if (ship == NULL)                   /* everything */
+    {
+        hdArcCount = 0;
+        hdSparkCount = 0;
+        return;
+    }
+    for (i = 0; i < hdArcCount; i++)
+    {
+        if (hdArcs[i].ship != ship)
+        {
+            hdArcs[n++] = hdArcs[i];
+        }
+    }
+    hdArcCount = n;
+}
+
+/* --- where the shot's line meets the hull mesh (once per mark) --- */
+static bool32 hdRayTri(real32 const o[3], real32 const d[3], real32 const a[3], real32 const b[3], real32 const c[3], real32 *t)
+{
+    real32 e1[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]}, e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+    real32 p[3] = {d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]};
+    real32 det = e1[0] * p[0] + e1[1] * p[1] + e1[2] * p[2], inv, s[3], u, v, q[3];
+
+    if (fabsf(det) < 1e-9f)
+    {
+        return FALSE;
+    }
+    inv = 1.0f / det;
+    s[0] = o[0] - a[0]; s[1] = o[1] - a[1]; s[2] = o[2] - a[2];
+    u = (s[0] * p[0] + s[1] * p[1] + s[2] * p[2]) * inv;
+    if (u < 0.0f || u > 1.0f)
+    {
+        return FALSE;
+    }
+    q[0] = s[1] * e1[2] - s[2] * e1[1]; q[1] = s[2] * e1[0] - s[0] * e1[2]; q[2] = s[0] * e1[1] - s[1] * e1[0];
+    v = (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]) * inv;
+    if (v < 0.0f || u + v > 1.0f)
+    {
+        return FALSE;
+    }
+    *t = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) * inv;
+    return TRUE;
+}
+
+static void hdRayObject(polygonobject *obj, hmatrix *parent, real32 const o[3], real32 const d[3], real32 *best)
+{
+    hmatrix m;
+    polygonobject *child;
+    sdword i;
+
+    hmatMultiplyHMatByHMat(&m, parent, &obj->localMatrix);
+    for (i = 0; i < obj->nPolygons; i++)
+    {
+        polyentry *poly = &obj->pPolygonList[i];
+        real32 v[3][3], t;
+        sdword k;
+        uword idx[3] = {poly->iV0, poly->iV1, poly->iV2};
+
+        for (k = 0; k < 3; k++)
+        {
+            vertexentry *ve = &obj->pVertexList[idx[k]];
+
+            v[k][0] = m.m11 * ve->x + m.m12 * ve->y + m.m13 * ve->z + m.m14;
+            v[k][1] = m.m21 * ve->x + m.m22 * ve->y + m.m23 * ve->z + m.m24;
+            v[k][2] = m.m31 * ve->x + m.m32 * ve->y + m.m33 * ve->z + m.m34;
+        }
+        if (hdRayTri(o, d, v[0], v[1], v[2], &t) && t > 0.0f && t < *best)
+        {
+            *best = t;
+        }
+    }
+    for (child = obj->pDaughter; child != NULL; child = child->pSister)
+    {
+        hdRayObject(child, &m, o, d, best);
+    }
+}
+
+static void hdFindSurface(Ship *ship, hdmark *m)
+{
+    lodinfo *lod = ship->staticinfo->staticheader.LOD;
+    real32 r = ship->staticinfo->staticheader.staticCollInfo.approxcollspheresize;
+    real32 o[3], d[3] = {m->dx, m->dy, m->dz}, best = 1e30f;
+    polygonobject *obj;
+    meshdata *mesh;
+
+    m->surf = 0.0f;
+    if (lod == NULL || lod->nLevels < 1 || (lod->level[0].flags & LM_LODType) != LT_Mesh || lod->level[0].pData == NULL)
+    {
+        return;
+    }
+    mesh = (meshdata *)lod->level[0].pData;
+    /* start a little before the box (the hull can poke out of it) */
+    o[0] = m->x - d[0] * r * 0.25f; o[1] = m->y - d[1] * r * 0.25f; o[2] = m->z - d[2] * r * 0.25f;
+    for (obj = &mesh->object[0]; obj != NULL; obj = obj->pSister)
+    {
+        hdRayObject(obj, &IdentityHMatrix, o, d, &best);
+    }
+    if (best < 1e29f && best < r * 2.5f)
+    {
+        m->surf = best - r * 0.25f;
+    }
+}
+
+static void hdLocalToWorld(Ship *ship, real32 const l[3], vector *w)
+{
+    vector lv = {l[0], l[1], l[2]};
+
+    matMultiplyMatByVec(w, &ship->rotinfo.coordsys, &lv);
+    vecAddTo(*w, ship->posinfo.position);
+}
+
+static void hdBasis(real32 const d[3], real32 a1[3], real32 a2[3])
+{
+    real32 up[3] = {0.0f, 1.0f, 0.0f}, l;
+
+    if (fabsf(d[1]) > 0.9f) { up[0] = 1.0f; up[1] = 0.0f; }
+    a1[0] = d[1] * up[2] - d[2] * up[1]; a1[1] = d[2] * up[0] - d[0] * up[2]; a1[2] = d[0] * up[1] - d[1] * up[0];
+    l = sqrtf(a1[0] * a1[0] + a1[1] * a1[1] + a1[2] * a1[2]);
+    a1[0] /= l; a1[1] /= l; a1[2] /= l;
+    a2[0] = d[1] * a1[2] - d[2] * a1[1]; a2[1] = d[2] * a1[0] - d[0] * a1[2]; a2[2] = d[0] * a1[1] - d[1] * a1[0];
+}
+
+static sdword hdEmitterCap(Ship *ship)
+{
+    switch (ship->staticinfo->shipclass)
+    {
+        case CLASS_Mothership:
+        case CLASS_HeavyCruiser:
+        case CLASS_Carrier:
+        case CLASS_Destroyer:   return 6;
+        case CLASS_Frigate:     return 3;
+        case CLASS_Corvette:    return 2;
+        case CLASS_Fighter:     return 1;
+        default:                return 2;
+    }
+}
+
+static void hdSpawnSmoke(Ship *ship, real32 const pos[3], real32 const out[3], real32 size)
+{
+    etglod *table;
+    etgeffectstatic *stat;
+    matrix cs, local;
+    vector world, axis = {out[0], out[1], out[2]};
+    /* sized to the mark, not the whole ship as the game's own damage is */
+    real32 floatSize = size;
+    udword intDamage = Real32ToUdword(ship->health * ship->staticinfo->oneOverMaxHealth), intSize = Real32ToUdword(floatSize);
+
+#if ETG_DISABLEABLE
+    if (!(etgEffectsEnabled && etgDamageEffectsEnabled))
+    {
+        return;
+    }
+#endif
+    table = etgDamageEffectTable[ship->staticinfo->shipclass][DMG_Heavy];
+    if (table == NULL)
+    {
+        table = etgDamageEffectTable[ship->staticinfo->shipclass][DMG_Light];
+    }
+    if (table == NULL || ship->currentLOD >= table->nLevels)
+    {
+        return;
+    }
+    stat = table->level[ship->currentLOD];
+    if (stat == NULL || etgFrequencyExceeded(stat))
+    {
+        return;
+    }
+    dmgCoordSysFromVector(&local, &axis);
+    matMultiplyMatByMat(&cs, &ship->rotinfo.coordsys, &local);
+    hdLocalToWorld(ship, pos, &world);
+    etgEffectCreate(stat, ship, &world, &ship->posinfo.velocity, &cs, ship->magnitudeSquared,
+                    EAF_NLips | EAF_Velocity, 2, SCALECAST(intDamage), SCALECAST(intSize));
+}
+
+static void hdSpawnSparks(Ship *ship, real32 const pos[3], real32 const out[3], real32 size, sdword count)
+{
+    real32 a1[3], a2[3];
+    vector w, dirW, dl;
+    sdword k;
+
+    hdBasis(out, a1, a2);
+    hdLocalToWorld(ship, pos, &w);
+    for (k = 0; k < count; k++)
+    {
+        hdspark *s;
+        real32 spread = 0.75f, u = (hdRand01() - 0.5f) * 2.0f * spread, v = (hdRand01() - 0.5f) * 2.0f * spread;
+        real32 speed = size * (4.0f + 8.0f * hdRand01());
+        real32 l;
+
+        dl.x = out[0] + a1[0] * u + a2[0] * v;
+        dl.y = out[1] + a1[1] * u + a2[1] * v;
+        dl.z = out[2] + a1[2] * u + a2[2] * v;
+        l = sqrtf(dl.x * dl.x + dl.y * dl.y + dl.z * dl.z);
+        vecDivideByScalar(dl, l, l);
+        matMultiplyMatByVec(&dirW, &ship->rotinfo.coordsys, &dl);
+        if (hdSparkCount < HDFX_SPARKS)
+        {
+            s = &hdSparks[hdSparkCount++];
+        }
+        else
+        {
+            s = &hdSparks[rand() % HDFX_SPARKS];
+        }
+        s->p = w;
+        vecScalarMultiply(s->v, dirW, speed);
+        vecAddTo(s->v, ship->posinfo.velocity);
+        s->born = universe.totaltimeelapsed;
+        s->life = 0.35f + 0.6f * hdRand01();
+    }
+}
+
+static void hdSpawnArc(Ship *ship, real32 const pos[3], real32 const out[3], real32 size, real32 spin)
+{
+    real32 a1[3], a2[3], p0[3], p1[3], cs = cosf(spin), sn = sinf(spin), along[3], across[3];
+    hdarc *arc;
+    sdword k;
+
+    if (hdArcCount >= HDFX_ARCS)
+    {
+        return;
+    }
+    hdBasis(out, a1, a2);
+    for (k = 0; k < 3; k++)
+    {
+        along[k] = a1[k] * cs + a2[k] * sn;         /* the gouge's long axis (the decal's turn) */
+        across[k] = -a1[k] * sn + a2[k] * cs;
+    }
+    {
+        real32 s0 = (hdRand01() - 0.5f) * 1.6f, s1 = s0 + (hdRand01() - 0.5f) * 1.0f;
+        real32 c0 = (hdRand01() - 0.5f) * 0.25f, c1 = (hdRand01() - 0.5f) * 0.9f;
+
+        for (k = 0; k < 3; k++)
+        {
+            p0[k] = pos[k] + (along[k] * s0 + across[k] * c0) * size + out[k] * size * 0.04f;
+            p1[k] = pos[k] + (along[k] * s1 + across[k] * c1) * size + out[k] * size * 0.04f;
+        }
+    }
+    arc = &hdArcs[hdArcCount++];
+    arc->ship = ship;
+    arc->n = 8;
+    for (k = 0; k < arc->n; k++)
+    {
+        real32 t = (real32)k / (arc->n - 1), j = (k == 0 || k == arc->n - 1) ? 0.0f : size * 0.18f;
+        sdword c;
+
+        for (c = 0; c < 3; c++)
+        {
+            arc->pt[k][c] = p0[c] + (p1[c] - p0[c]) * t + (hdRand01() - 0.5f) * j * (c == 0 ? across[0] + out[0] : c == 1 ? across[1] + out[1] : across[2] + out[2]) * 2.0f;
+        }
+    }
+    arc->until = universe.totaltimeelapsed + 0.05f + 0.12f * hdRand01();
+}
+
+void hdEffectsThink(Ship *ship)
+{
+    hdentry **slot;
+    hdentry *e;
+    sdword cap, chosen[8], nChosen = 0, i, k;
+    real32 score[8], now = universe.totaltimeelapsed;
+
+    if (!vrBattleDamageShown() || ship->currentLOD > 2 || (slot = hdFind(ship, FALSE)) == NULL)
+    {
+        return;
+    }
+    e = *slot;
+    hdRepairUpdate(ship);
+    cap = hdEmitterCap(ship);
+    /* the worst few unrepaired marks: heavy damage, then missile holes, then beam gouges */
+    for (i = 0; i < e->count; i++)
+    {
+        static real32 const weight[4] = {0.0f, 2.0f, 1.5f, 3.0f};
+        hdmark *m = &e->mark[i];
+        real32 sc = weight[m->kind & 3] * m->strength;
+
+        if (m->repaired || sc <= 0.0f)
+        {
+            continue;
+        }
+        if (nChosen < cap)
+        {
+            chosen[nChosen] = i; score[nChosen++] = sc;
+        }
+        else
+        {
+            sdword low = 0;
+
+            for (k = 1; k < nChosen; k++)
+            {
+                low = score[k] < score[low] ? k : low;
+            }
+            if (sc > score[low])
+            {
+                chosen[low] = i; score[low] = sc;
+            }
+        }
+    }
+    for (k = 0; k < nChosen; k++)
+    {
+        hdmark *m;
+        real32 pos[3], out[3];
+
+        i = chosen[k];
+        m = &e->mark[i];
+        if (m->surf < 0.0f)
+        {
+            hdFindSurface(ship, m);
+        }
+        pos[0] = m->x + m->dx * m->surf; pos[1] = m->y + m->dy * m->surf; pos[2] = m->z + m->dz * m->surf;
+        out[0] = -m->dx; out[1] = -m->dy; out[2] = -m->dz;
+        if (now >= e->nextSmoke[i])
+        {
+            hdSpawnSmoke(ship, pos, out, m->radius * (m->kind == HD_HEAVY ? 4.5f : 3.4f));
+            e->nextSmoke[i] = now + (m->kind == HD_HEAVY ? 0.9f : m->kind == HD_MISSILE ? 1.6f : 2.6f) * (0.8f + 0.5f * hdRand01());
+        }
+        if (now >= e->nextFx[i])
+        {
+            if (m->kind == HD_BEAM)
+            {
+                sdword n = 1 + (hdRand01() < 0.4f);
+
+                while (n-- > 0)
+                {
+                    hdSpawnArc(ship, pos, out, m->radius * 1.6f, m->spin);
+                }
+                e->nextFx[i] = now + 0.05f + 0.55f * hdRand01();
+            }
+            else
+            {
+                hdSpawnSparks(ship, pos, out, m->radius * 1.0f, m->kind == HD_HEAVY ? 30 + rand() % 18 : 18 + rand() % 14);
+                e->nextFx[i] = now + 1.4f + 2.6f * hdRand01();
+            }
+        }
+        else if (m->kind != HD_BEAM && hdRand01() < 0.08f)
+        {
+            hdSpawnSparks(ship, pos, out, m->radius * 0.8f, 1);       /* the odd stray spark */
+        }
+    }
+}
+
+void hdfxRender(void)
+{
+    real32 now = universe.totaltimeelapsed, dt, scale = vrEyeLineScale();
+    sdword i, n;
+    sdword wasAdditive, wasTex, wasLit;
+    GLboolean depthWrite, blendOn;
+
+    if (scale <= 0.0f)
+    {
+        scale = 1.0f;
+    }
+    dt = hdfxLastTime < 0.0f ? 0.0f : now - hdfxLastTime;
+    if (dt < 0.0f || dt > 0.5f)
+    {
+        dt = 0.0f;
+    }
+    hdfxLastTime = now;
+    for (i = n = 0; i < hdSparkCount; i++)
+    {
+        hdspark *s = &hdSparks[i];
+
+        if (now - s->born < s->life)
+        {
+            s->p.x += s->v.x * dt; s->p.y += s->v.y * dt; s->p.z += s->v.z * dt;
+            hdSparks[n++] = *s;
+        }
+    }
+    hdSparkCount = n;
+    for (i = n = 0; i < hdArcCount; i++)
+    {
+        if (now < hdArcs[i].until)
+        {
+            hdArcs[n++] = hdArcs[i];
+        }
+    }
+    hdArcCount = n;
+    if (hdSparkCount == 0 && hdArcCount == 0)
+    {
+        return;
+    }
+    wasTex = rndTextureEnable(FALSE);
+    wasLit = rndLightingEnable(FALSE);
+    wasAdditive = rndAdditiveBlends(TRUE);
+    blendOn = glIsEnabled(GL_BLEND);
+    glGetBooleanv(GL_DEPTH_WRITEMASK, &depthWrite);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_BLEND);
+    /* two passes: a soft wide glow, then the hot core */
+    for (n = 0; n < 2; n++)
+    {
+        glLineWidth((n == 0 ? 5.0f : 2.0f) * scale);
+        glBegin(GL_LINES);
+        for (i = 0; i < hdSparkCount; i++)
+        {
+            hdspark *s = &hdSparks[i];
+            real32 life = (now - s->born) / s->life, r, g, b, a;
+            vector tail;
+
+            if (life < 0.3f)      { r = 1.0f; g = 0.98f; b = 0.85f - life; }
+            else if (life < 0.65f){ r = 1.0f; g = 0.85f - (life - 0.3f) * 1.4f; b = 0.25f; }
+            else                  { r = 1.0f - (life - 0.65f) * 1.8f; g = 0.3f - (life - 0.65f) * 0.6f; b = 0.08f; }
+            a = n == 0 ? 0.28f : 1.0f;
+            vecScalarMultiply(tail, s->v, -0.045f);
+            vecAddTo(tail, s->p);
+            glColor4f(r * a, g * a, b * a, 1.0f);
+            glVertex3fv((GLfloat *)&s->p);
+            glColor4f(r * a * 0.2f, g * a * 0.2f, b * a * 0.2f, 1.0f);
+            glVertex3fv((GLfloat *)&tail);
+        }
+        glEnd();
+        for (i = 0; i < hdArcCount; i++)
+        {
+            hdarc *arc = &hdArcs[i];
+            sdword k;
+
+            glLineWidth((n == 0 ? 6.0f : 2.0f) * scale);
+            glBegin(GL_LINE_STRIP);
+            if (n == 0)
+            {
+                glColor4f(0.25f, 0.42f, 0.75f, 1.0f);
+            }
+            else
+            {
+                glColor4f(0.9f, 0.95f, 1.0f, 1.0f);
+            }
+            for (k = 0; k < arc->n; k++)
+            {
+                vector w;
+
+                hdLocalToWorld(arc->ship, arc->pt[k], &w);
+                glVertex3fv((GLfloat *)&w);
+            }
+            glEnd();
+        }
+    }
+    glLineWidth(1.0f);
+    glDepthMask(depthWrite);
+    if (!blendOn)
+    {
+        glDisable(GL_BLEND);
+    }
+    rndAdditiveBlends(wasAdditive);
+    rndLightingEnable(wasLit);
+    rndTextureEnable(wasTex);
+}
+#else
+static void hdfxShipGone(Ship *ship) { (void)ship; }
+void hdEffectsThink(Ship *ship) { (void)ship; }
+void hdfxRender(void) { }
+#endif

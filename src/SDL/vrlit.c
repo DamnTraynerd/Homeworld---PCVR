@@ -39,6 +39,8 @@
 #include "vr.h"
 #include "HullDamage.h"
 #include "Universe.h"
+#include "File.h"
+#include "stb_image.h"
 
 extern udword rndTextureEnviron;
 
@@ -92,6 +94,9 @@ typedef void (APIENTRY *vlActiveTexture_t)(unsigned int unit);
 #define VL_OUTLINE_MIN_PX  12.0f  /* PC VR 0.29: no ink below this on-screen radius */
 #define VL_OUTLINE_FULL_PX 48.0f  /* ...full width this much above it */
 #define VL_SHADOW_UNIT  2       /* texture unit the shadow map lives on */
+#define VL_DECAL_UNIT   3       /* PC VR 0.30: damage decal sheet */
+#define VL_GLOW_UNIT    4       /* PC VR 0.30: its hot parts */
+#define VL_GENERATE_MIPMAP 0x8191
 
 static struct
 {
@@ -131,7 +136,12 @@ static struct
     bool32 outlineOk;
     real32 shipRadius;              /* PC VR 0.29: ship being drawn, or 0 */
     real32 shipMvInv[16];           /* PC VR 0.29: eye -> that ship's own space */
-    sdword dmgCount;                /* PC VR 0.29: its scorch marks */
+    sdword dmgCount;                /* PC VR 0.29: damage marks reaching the part being drawn */
+    sdword allCount;                /* PC VR 0.30: all of the ship's marks */
+    real32 allDmg[HD_MARKS * 4], allDir[HD_MARKS * 4], allInfo[HD_MARKS * 2];
+    bool32 decalTried, decalOk;     /* PC VR 0.30: decal sheets loaded */
+    unsigned int decalTex, glowTex;
+    int uDecalTex, uGlowTex;
     real32 dmg[HD_MARKS * 4], dmgDir[HD_MARKS * 4], dmgInfo[HD_MARKS * 2];
     int uDmgCount, uDmg, uDmgDir, uDmgInfo, uDmgMat;
     real32 shipEyeZ;                /* its centre's depth in eye space */
@@ -171,7 +181,8 @@ static char const* const vlFragment =
     "uniform vec4 dock; uniform float spec; uniform int fogOn; uniform int debugShadow; uniform int cel;\n"
     "uniform sampler2DShadow shadowMap; uniform int shadowOn; uniform float shadowTexel;\n"
     "varying vec3 n; varying vec3 v; varying vec3 eye; varying vec4 sc; varying float fogz; varying vec3 sp; varying vec3 sn;\n"
-    "uniform int dmgCount; uniform vec4 dmg[24]; uniform vec4 dmgDir[24]; uniform vec2 dmgInfo[24];\n"
+    "uniform int dmgCount; uniform vec4 dmg[64]; uniform vec4 dmgDir[64]; uniform vec2 dmgInfo[64];\n"
+    "uniform sampler2D decalTex; uniform sampler2D glowTex;\n"
     "float lit(float ndl) {\n"
     "  if (shadowOn == 0) return 1.0;\n"
     "  vec3 p = sc.xyz / sc.w;\n"
@@ -188,6 +199,33 @@ static char const* const vlFragment =
     "void main() {\n"
     "  vec4 t = (useTex != 0) ? texture2D(tex, gl_TexCoord[0].st) : vec4(1.0);\n"
     "  vec4 o;\n"
+    /* PC VR 0.30: battle damage decals, painted onto the hull's colour before
+       it is lit. Each is projected along the shot's line of flight onto the
+       surfaces that faced it, from where it met the collision box on.
+       dmg = centre, half size; dmgDir = direction, turn; dmgInfo = sheet
+       cell (row * 4 + column; rows 4-7 are the repaired patches), glow */
+    "  float heat = 0.0;\n"
+    "  if (dmgCount > 0 && !(useTex != 0 && replace != 0)) {\n"
+    "    vec3 N2 = normalize(sn);\n"
+    "    for (int i = 0; i < 64; i++) {\n"
+    "      if (i >= dmgCount) break;\n"
+    "      vec3 dd = dmgDir[i].xyz; vec3 d3 = sp - dmg[i].xyz; float tt = dot(d3, dd);\n"
+    "      vec3 q = d3 - tt * dd;\n"
+    "      vec3 a1 = normalize(cross(dd, abs(dd.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));\n"
+    "      vec3 a2 = cross(dd, a1);\n"
+    "      float qa = dot(q, a1); float qb = dot(q, a2); float cs = cos(dmgDir[i].w); float sw = sin(dmgDir[i].w);\n"
+    "      vec2 uv = vec2(qa * cs - qb * sw, qa * sw + qb * cs) / (2.0 * dmg[i].w) + 0.5;\n"
+    "      float cell = dmgInfo[i].x; float row = floor(cell / 4.0 + 0.01); float col = cell - row * 4.0;\n"
+    "      vec2 cuv = clamp(uv, 0.0, 1.0);\n"
+    "      vec4 dc = texture2D(decalTex, (vec2(col, row) + cuv) * vec2(0.25, 0.125));\n"
+    "      float g = texture2D(glowTex, (vec2(col, min(row, 3.0)) + cuv) * 0.25).r;\n"
+    "      float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);\n"
+    "      float facing = smoothstep(0.02, 0.25, -dot(N2, dd)) * step(-dmg[i].w, tt);\n"
+    "      float a = dc.a * inside * facing;\n"
+    "      t.rgb = mix(t.rgb, dc.rgb, a);\n"
+    "      heat = max(heat, g * a * dmgInfo[i].y);\n"
+    "    }\n"
+    "  }\n"
     "  if (useTex != 0 && replace != 0) {\n"
     "    o = t;\n"
     "  } else {\n"
@@ -220,27 +258,8 @@ static char const* const vlFragment =
     "  }\n"
     /* a hard, cool rim of light just inside the silhouette, so a
        ship's outline still reads against black space where the ink can't */
-    /* PC VR 0.29: scorch marks where the ship has been hit - darkened,
-       ragged-edged patches that stay, with an ember glow for a few seconds
-       after a fresh hit */
-    "  if (dmgCount > 0 && !(useTex != 0 && replace != 0)) {\n"
-    /* each mark burns the hull around the shot's line of flight, on the
-       surfaces that faced the shot, from where it met the collision box on */
-    "    float burn = 0.0; float heat = 0.0; vec3 N2 = normalize(sn);\n"
-    "    for (int i = 0; i < 24; i++) {\n"
-    "      if (i >= dmgCount) break;\n"
-    "      vec3 dd = dmgDir[i].xyz; vec3 d3 = sp - dmg[i].xyz; float t = dot(d3, dd);\n"
-    "      vec3 q = d3 - t * dd; float d = length(q); float s = 1.0 / dmg[i].w;\n"
-    "      float jag = 0.78 + 0.22 * sin(q.x * 23.0 * s + q.y * 17.0 * s) * sin(q.z * 19.0 * s + q.x * 11.0 * s);\n"
-    "      float rr = dmg[i].w * jag;\n"
-    "      float facing = smoothstep(0.02, 0.25, -dot(N2, dd)) * step(-dmg[i].w, t);\n"
-    "      burn = max(burn, (1.0 - smoothstep(rr * 0.3, rr, d)) * dmgInfo[i].x * facing);\n"
-    "      heat = max(heat, (1.0 - smoothstep(0.0, rr * 0.45, d)) * dmgInfo[i].y * facing);\n"
-    "    }\n"
-    "    o.rgb = mix(o.rgb, o.rgb * 0.16 + vec3(0.02, 0.016, 0.013), burn * 0.88);\n"
-    "    o.rgb += vec3(1.0, 0.42, 0.08) * heat * 0.9;\n"
-
-    "  }\n"
+    /* PC VR 0.30: fresh hits glow for a few seconds */
+    "  o.rgb += vec3(1.0, 0.42, 0.08) * heat * 0.9;\n"
     "  if (cel != 0 && !(useTex != 0 && replace != 0)) {\n"
     "    vec3 N = normalize(n); vec3 V = normalize(eye - v);\n"
     "    float r = 1.0 - abs(dot(N, V));\n"
@@ -370,6 +389,8 @@ static bool32 vlInit(void)
     vl.uDmgDir = vl.GetUniformLocation(vl.program, "dmgDir");
     vl.uDmgInfo = vl.GetUniformLocation(vl.program, "dmgInfo");
     vl.uDmgMat = vl.GetUniformLocation(vl.program, "dmgMat");
+    vl.uDecalTex = vl.GetUniformLocation(vl.program, "decalTex");
+    vl.uGlowTex = vl.GetUniformLocation(vl.program, "glowTex");
     /* PC VR 0.28: the outline program (optional - cel bands work without it) */
     vs = vlCompile(VL_VERTEX_SHADER, vlOutlineVertex);
     fs = vlCompile(VL_FRAGMENT_SHADER, vlOutlineFragment);
@@ -446,13 +467,132 @@ static bool32 vlInvertAffine(real32 out[16], real32 const m[16])
 }
 
 /*-----------------------------------------------------------------------------
+    Name        : vlDecalLoad
+    Description : PC VR 0.30 - the battle damage decal sheets from the HD
+                  folder: damage_decals.png (4x4 cells of 256: gun, missile,
+                  beam, heavy), damage_repaired.png (the same cells patched
+                  over) and damage_glow.png (the hot parts of the first).
+                  Stacked into one 1024x2048 sheet plus the glow. Without
+                  them there are simply no marks.
+----------------------------------------------------------------------------*/
+static unsigned char* vlDecalImage(char const* name, int channels, int* w, int* h)
+{
+    char path[PATH_MAX];
+    int n;
+    unsigned char* pixels;
+
+    snprintf(path, sizeof(path), "%sHD/%s", fileOverrideBigPath, name);
+    pixels = stbi_load(path, w, h, &n, channels);
+    if (pixels == NULL)
+    {
+        SDL_Log("VR: battle damage art %s not found (%s)", path, stbi_failure_reason());
+    }
+    return pixels;
+}
+
+static bool32 vlDecalLoad(void)
+{
+    unsigned char *dmg, *rep, *glow, *both;
+    int w1, h1, w2, h2, w3, h3;
+    GLint was;
+
+    if (vl.decalTried)
+    {
+        return vl.decalOk;
+    }
+    vl.decalTried = TRUE;
+    dmg = vlDecalImage("damage_decals.png", 4, &w1, &h1);
+    rep = vlDecalImage("damage_repaired.png", 4, &w2, &h2);
+    glow = vlDecalImage("damage_glow.png", 1, &w3, &h3);
+    if (dmg != NULL && rep != NULL && glow != NULL && w1 == w2 && h1 == h2 && w1 == w3 && h1 == h3)
+    {
+        both = (unsigned char*)malloc((size_t)w1 * h1 * 8);
+        if (both != NULL)
+        {
+            memcpy(both, dmg, (size_t)w1 * h1 * 4);
+            memcpy(both + (size_t)w1 * h1 * 4, rep, (size_t)w1 * h1 * 4);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &was);
+            glGenTextures(1, &vl.decalTex);
+            glBindTexture(GL_TEXTURE_2D, vl.decalTex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, VL_GENERATE_MIPMAP, GL_TRUE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w1, h1 * 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, both);
+            glGenTextures(1, &vl.glowTex);
+            glBindTexture(GL_TEXTURE_2D, vl.glowTex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, VL_GENERATE_MIPMAP, GL_TRUE);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_LUMINANCE, w3, h3, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, glow);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glBindTexture(GL_TEXTURE_2D, (GLuint)was);
+            free(both);
+            vl.decalOk = TRUE;
+            SDL_Log("VR: battle damage decals loaded (%dx%d)", w1, h1);
+        }
+    }
+    stbi_image_free(dmg);
+    stbi_image_free(rep);
+    stbi_image_free(glow);
+    return vl.decalOk;
+}
+
+/*-----------------------------------------------------------------------------
     Name        : vrLitBegin / vrLitMaterial / vrLitEnd
     Description : Bracket the drawing of one lit mesh object (Mesh.c,
                   meshObjectRenderLit). vrLitBegin returns FALSE when the
                   classic per-vertex path should be used instead; then the
                   other two must not be called.
 ----------------------------------------------------------------------------*/
-bool32 vrLitBegin(void)
+/* PC VR 0.30: each part's bounding sphere, worked out once */
+typedef struct { void const* part; real32 c[3], r; } vlbounds;
+static vlbounds vlBoundsCache[4096];
+
+static vlbounds const* vlPartBounds(real32 const* v, sdword count, sdword stride, void const* part)
+{
+    uintptr_t h = (uintptr_t)part;
+    vlbounds* b;
+    real32 lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f}, r2 = 0.0f;
+    sdword i, k;
+
+    h = (h ^ (h >> 13)) * 0x9E3779B1u;
+    b = &vlBoundsCache[(h >> 7) & 4095];
+    if (b->part == part)
+    {
+        return b;
+    }
+    for (i = 0; i < count; i++)
+    {
+        real32 const* p = (real32 const*)((char const*)v + (size_t)i * stride);
+
+        for (k = 0; k < 3; k++)
+        {
+            lo[k] = p[k] < lo[k] ? p[k] : lo[k];
+            hi[k] = p[k] > hi[k] ? p[k] : hi[k];
+        }
+    }
+    for (k = 0; k < 3; k++)
+    {
+        b->c[k] = count > 0 ? 0.5f * (lo[k] + hi[k]) : 0.0f;
+    }
+    for (i = 0; i < count; i++)
+    {
+        real32 const* p = (real32 const*)((char const*)v + (size_t)i * stride);
+        real32 dx = p[0] - b->c[0], dy = p[1] - b->c[1], dz = p[2] - b->c[2], d2 = dx * dx + dy * dy + dz * dz;
+
+        r2 = d2 > r2 ? d2 : r2;
+    }
+    b->r = sqrtf(r2);
+    b->part = part;
+    return b;
+}
+
+bool32 vrLitBegin(real32 const* vertices, sdword vertexCount, sdword stride, void const* part)
 {
     sdword mode = vrEyeLightingMode();
 
@@ -491,9 +631,56 @@ bool32 vrLitBegin(void)
     }
     /* PC VR 0.29: scorch marks, in the ship's own space - this part's
        modelview taken back through the ship's */
+    vl.dmgCount = 0;
+    if (vl.allCount > 0)
+    {
+        real32 mvNow[16], partToShip[16];
+        vlbounds const* b = vlPartBounds(vertices, vertexCount, stride, part);
+        real32 c[3], r, sx;
+        sdword i, n = 0;
+
+        glGetFloatv(GL_MODELVIEW_MATRIX, mvNow);
+        vlMul(partToShip, vl.shipMvInv, mvNow);
+        /* the part's sphere in the ship's space; keep only the marks whose
+           projection can reach it - so a big ship with many marks costs
+           each part only the few near it */
+        c[0] = partToShip[0] * b->c[0] + partToShip[4] * b->c[1] + partToShip[8] * b->c[2] + partToShip[12];
+        c[1] = partToShip[1] * b->c[0] + partToShip[5] * b->c[1] + partToShip[9] * b->c[2] + partToShip[13];
+        c[2] = partToShip[2] * b->c[0] + partToShip[6] * b->c[1] + partToShip[10] * b->c[2] + partToShip[14];
+        sx = sqrtf(partToShip[0] * partToShip[0] + partToShip[1] * partToShip[1] + partToShip[2] * partToShip[2]);
+        r = b->r * sx;
+        for (i = 0; i < vl.allCount; i++)
+        {
+            real32 const* m = &vl.allDmg[i * 4];
+            real32 const* d = &vl.allDir[i * 4];
+            real32 rel[3], t, perp2, reach;
+
+            rel[0] = c[0] - m[0]; rel[1] = c[1] - m[1]; rel[2] = c[2] - m[2];
+            t = rel[0] * d[0] + rel[1] * d[1] + rel[2] * d[2];
+            perp2 = rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2] - t * t;
+            reach = m[3] * 1.415f + r;
+            if (t < -m[3] - r || perp2 > reach * reach)
+            {
+                continue;
+            }
+            memcpy(&vl.dmg[n * 4], m, sizeof(real32) * 4);
+            memcpy(&vl.dmgDir[n * 4], d, sizeof(real32) * 4);
+            memcpy(&vl.dmgInfo[n * 2], &vl.allInfo[i * 2], sizeof(real32) * 2);
+            n++;
+        }
+        vl.dmgCount = n;
+    }
     if (vl.dmgCount > 0)
     {
         real32 mvNow[16], partToShip[16];
+
+        vl.ActiveTexture(VL_TEXTURE0 + VL_DECAL_UNIT);
+        glBindTexture(GL_TEXTURE_2D, vl.decalTex);
+        vl.ActiveTexture(VL_TEXTURE0 + VL_GLOW_UNIT);
+        glBindTexture(GL_TEXTURE_2D, vl.glowTex);
+        vl.ActiveTexture(VL_TEXTURE0);
+        vl.Uniform1i(vl.uDecalTex, VL_DECAL_UNIT);
+        vl.Uniform1i(vl.uGlowTex, VL_GLOW_UNIT);
 
         glGetFloatv(GL_MODELVIEW_MATRIX, mvNow);
         vlMul(partToShip, vl.shipMvInv, mvNow);
@@ -645,6 +832,7 @@ void vrLitShipSize(real32 radius)
 
     vl.shipRadius = radius;
     vl.dmgCount = 0;
+    vl.allCount = 0;
     if (radius > 0.0f)
     {
         glGetFloatv(GL_MODELVIEW_MATRIX, mv);
@@ -663,11 +851,15 @@ void vrLitShipSize(real32 radius)
 ----------------------------------------------------------------------------*/
 void vrLitShipDamage(void *ship)
 {
+    /* decal half size against the mark's radius, by kind: the art fills
+       its cell by different amounts */
+    static real32 const scale[4] = {1.7f, 1.3f, 1.6f, 1.2f};
     hdmark const *marks;
     sdword count, i;
 
-    vl.dmgCount = 0;
-    if (vl.shipRadius <= 0.0f || ship == NULL || vrEyeLightingMode() <= 0)
+    vl.allCount = 0;
+    if (vl.shipRadius <= 0.0f || ship == NULL || vrEyeLightingMode() <= 0
+        || !vrBattleDamageShown() || !vlDecalLoad())
     {
         return;
     }
@@ -676,19 +868,21 @@ void vrLitShipDamage(void *ship)
     for (i = 0; i < count; i++)
     {
         real32 age = universe.totaltimeelapsed - marks[i].hitTime;
+        sdword kind = marks[i].kind < 4 ? marks[i].kind : 0;
+        real32 r = marks[i].radius > 0.01f ? marks[i].radius : 0.01f;
 
-        vl.dmg[i * 4 + 0] = marks[i].x;
-        vl.dmg[i * 4 + 1] = marks[i].y;
-        vl.dmg[i * 4 + 2] = marks[i].z;
-        vl.dmg[i * 4 + 3] = marks[i].radius > 0.01f ? marks[i].radius : 0.01f;
-        vl.dmgDir[i * 4 + 0] = marks[i].dx;
-        vl.dmgDir[i * 4 + 1] = marks[i].dy;
-        vl.dmgDir[i * 4 + 2] = marks[i].dz;
-        vl.dmgDir[i * 4 + 3] = 0.0f;
-        vl.dmgInfo[i * 2 + 0] = marks[i].strength;
-        vl.dmgInfo[i * 2 + 1] = (age >= 0.0f && age < 3.0f) ? 1.0f - age / 3.0f : 0.0f;
+        vl.allDmg[i * 4 + 0] = marks[i].x;
+        vl.allDmg[i * 4 + 1] = marks[i].y;
+        vl.allDmg[i * 4 + 2] = marks[i].z;
+        vl.allDmg[i * 4 + 3] = r * scale[kind];
+        vl.allDir[i * 4 + 0] = marks[i].dx;
+        vl.allDir[i * 4 + 1] = marks[i].dy;
+        vl.allDir[i * 4 + 2] = marks[i].dz;
+        vl.allDir[i * 4 + 3] = marks[i].spin;
+        vl.allInfo[i * 2 + 0] = (real32)(((marks[i].repaired ? 4 : 0) + kind) * 4 + (marks[i].variant & 3));
+        vl.allInfo[i * 2 + 1] = (!marks[i].repaired && age >= 0.0f && age < 3.0f) ? 1.0f - age / 3.0f : 0.0f;
     }
-    vl.dmgCount = count;
+    vl.allCount = count;
 }
 
 /* the start of each eye: the shadow matrix must be rebuilt for it */

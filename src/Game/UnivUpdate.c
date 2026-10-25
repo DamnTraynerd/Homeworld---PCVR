@@ -3206,7 +3206,7 @@ nobulletmasstransfer:
 
         vecScalarMultiply(struck, bullet->bulletheading, collideLineDist);
         vecAddTo(struck, bullet->posinfo.position);
-        hdHit((Ship *)target, &struck, &bullet->bulletheading, damagetaken);
+        hdHit((Ship *)target, &struck, &bullet->bulletheading, damagetaken, bullet->bulletType == BULLET_Beam ? HD_BEAM : HD_GUN);
     }
 
     //delete the bullet effect
@@ -3408,7 +3408,7 @@ void univMissileCollidedWithTarget(SpaceObjRotImpTarg *target,StaticHeader *targ
             vecScalarMultiply(along, heading, collideLineDist);
             vecAddTo(struck, along);
         }
-        hdHit((Ship *)target, &struck, &heading, damagetaken);
+        hdHit((Ship *)target, &struck, &heading, damagetaken, HD_MISSILE);
     }
 
     if (missile->hitEffect != NULL)
