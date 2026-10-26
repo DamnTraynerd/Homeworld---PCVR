@@ -2923,13 +2923,91 @@ bool32 vrHudCursorHidden(void)
 }
 
 /* Is there interface (rather than see-through space) on the HUD near a
-   game-window pixel? Read straight from the window framebuffer, which at
-   this point holds this frame's interface. A small neighbourhood, so a ray
-   on the gap between two letters still belongs to the text box. */
-static bool32 vrHudOpaqueAt(sdword px, sdword py)
+   game-window pixel? Read from the window framebuffer, which at this point
+   holds this frame's interface. A small neighbourhood, so a ray on the gap
+   between two letters still belongs to the text box.
+
+   PC VR 0.33: reading pixels straight back made the processor wait for the
+   graphics card to finish everything queued so far, every frame a laser
+   crossed the HUD. Now each hand's patch is copied into a buffer in the
+   background and looked at two frames later (about 20 ms - far quicker
+   than a hand moves off a button), so nothing waits. The first frame after
+   a laser arrives on the HUD still reads directly. */
+static bool32 vrHudPatchOpaque(unsigned char const* pixels)
+{
+    sdword i;
+
+    for (i = 0; i < 7 * 7; i++)
+    {
+        if (pixels[i * 4 + 3] > 40)
+        {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+typedef void (APIENTRY *vrGenBuffers_t)(int n, unsigned int* ids);
+typedef void (APIENTRY *vrBindBuffer_t)(unsigned int target, unsigned int id);
+typedef void (APIENTRY *vrBufferData_t)(unsigned int target, ptrdiff_t size, void const* data, unsigned int usage);
+typedef void* (APIENTRY *vrMapBuffer_t)(unsigned int target, unsigned int access);
+typedef unsigned char (APIENTRY *vrUnmapBuffer_t)(unsigned int target);
+#define VR_GL_PIXEL_PACK_BUFFER 0x88EB
+#define VR_GL_STREAM_READ       0x88E1
+#define VR_GL_READ_ONLY         0x88B8
+#define VR_HUD_RING 3
+
+static struct
+{
+    int tried, ok;
+    vrGenBuffers_t gen;
+    vrBindBuffer_t bind;
+    vrBufferData_t data;
+    vrMapBuffer_t map;
+    vrUnmapBuffer_t unmap;
+    unsigned int pbo[VR_HAND_COUNT][VR_HUD_RING];
+    bool32 filled[VR_HAND_COUNT][VR_HUD_RING];
+    sdword next[VR_HAND_COUNT];
+    udword lastFrame[VR_HAND_COUNT];
+    bool32 result[VR_HAND_COUNT];
+} vrHud;
+
+static bool32 vrHudAsyncInit(void)
+{
+    if (!vrHud.tried)
+    {
+        sdword h, k;
+
+        vrHud.tried = 1;
+        vrHud.gen = (vrGenBuffers_t)SDL_GL_GetProcAddress("glGenBuffers");
+        vrHud.bind = (vrBindBuffer_t)SDL_GL_GetProcAddress("glBindBuffer");
+        vrHud.data = (vrBufferData_t)SDL_GL_GetProcAddress("glBufferData");
+        vrHud.map = (vrMapBuffer_t)SDL_GL_GetProcAddress("glMapBuffer");
+        vrHud.unmap = (vrUnmapBuffer_t)SDL_GL_GetProcAddress("glUnmapBuffer");
+        vrHud.ok = vrHud.gen && vrHud.bind && vrHud.data && vrHud.map && vrHud.unmap;
+        if (vrHud.ok)
+        {
+            for (h = 0; h < VR_HAND_COUNT; h++)
+            {
+                vrHud.gen(VR_HUD_RING, vrHud.pbo[h]);
+                for (k = 0; k < VR_HUD_RING; k++)
+                {
+                    vrHud.bind(VR_GL_PIXEL_PACK_BUFFER, vrHud.pbo[h][k]);
+                    vrHud.data(VR_GL_PIXEL_PACK_BUFFER, 7 * 7 * 4, NULL, VR_GL_STREAM_READ);
+                }
+            }
+            vrHud.bind(VR_GL_PIXEL_PACK_BUFFER, 0);
+        }
+        SDL_Log("VR: HUD pointer test %s", vrHud.ok ? "in the background" : "direct");
+    }
+    return vrHud.ok;
+}
+
+static bool32 vrHudOpaqueAt(uword hand, sdword px, sdword py)
 {
     unsigned char pixels[7 * 7 * 4];
-    sdword x0 = px - 3, y0 = (vr.height - 1 - py) - 3, i;
+    sdword x0 = px - 3, y0 = (vr.height - 1 - py) - 3, k;
+    bool32 fresh;
 
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
@@ -2940,16 +3018,49 @@ static bool32 vrHudOpaqueAt(sdword px, sdword py)
         return TRUE;
     }
     vr.rawBindFramebuffer(VR_GL_READ_FRAMEBUFFER, 0);
-    memset(pixels, 0, sizeof(pixels));
-    glReadPixels(x0, y0, 7, 7, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-    for (i = 0; i < 7 * 7; i++)
+    if (hand >= VR_HAND_COUNT || !vrHudAsyncInit())
     {
-        if (pixels[i * 4 + 3] > 40)
-        {
-            return TRUE;
-        }
+        memset(pixels, 0, sizeof(pixels));
+        glReadPixels(x0, y0, 7, 7, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        return vrHudPatchOpaque(pixels);
     }
-    return FALSE;
+    /* a laser just arriving on the HUD: answer directly this once, and
+       forget whatever was queued from its last visit */
+    fresh = vrHud.lastFrame[hand] + 1 != vr.frameCount;
+    vrHud.lastFrame[hand] = vr.frameCount;
+    if (fresh)
+    {
+        for (k = 0; k < VR_HUD_RING; k++)
+        {
+            vrHud.filled[hand][k] = FALSE;
+        }
+        memset(pixels, 0, sizeof(pixels));
+        glReadPixels(x0, y0, 7, 7, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        vrHud.result[hand] = vrHudPatchOpaque(pixels);
+    }
+    /* queue this frame's patch */
+    k = vrHud.next[hand];
+    vrHud.bind(VR_GL_PIXEL_PACK_BUFFER, vrHud.pbo[hand][k]);
+    glReadPixels(x0, y0, 7, 7, GL_RGBA, GL_UNSIGNED_BYTE, (void*)0);
+    vrHud.filled[hand][k] = TRUE;
+    k = (k + 1) % VR_HUD_RING;
+    vrHud.next[hand] = k;
+    /* and look at the oldest one, queued two frames ago */
+    if (vrHud.filled[hand][k])
+    {
+        unsigned char const* mapped;
+
+        vrHud.bind(VR_GL_PIXEL_PACK_BUFFER, vrHud.pbo[hand][k]);
+        mapped = (unsigned char const*)vrHud.map(VR_GL_PIXEL_PACK_BUFFER, VR_GL_READ_ONLY);
+        if (mapped != NULL)
+        {
+            vrHud.result[hand] = vrHudPatchOpaque(mapped);
+            vrHud.unmap(VR_GL_PIXEL_PACK_BUFFER);
+        }
+        vrHud.filled[hand][k] = FALSE;
+    }
+    vrHud.bind(VR_GL_PIXEL_PACK_BUFFER, 0);
+    return vrHud.result[hand];
 }
 
 static void vrPushMouseButton(ubyte button, bool32 down)
@@ -6059,7 +6170,7 @@ static void vrUpdateInput(XrTime time)
             /* the HUD is mostly see-through: only its interface catches
                the ray, and the battle behind the rest stays pointable */
             if (panelHit[hand] && hudSeeThrough
-                && !vrHudOpaqueAt(panelX[hand], panelY[hand]))
+                && !vrHudOpaqueAt(hand, panelX[hand], panelY[hand]))
             {
                 panelHit[hand] = FALSE;
             }

@@ -86,6 +86,10 @@ real32 visibleUV[3][2];
 bool32 g_SpecificPoly = FALSE;
 bool32 meshDepthOnly = FALSE;           /* PC VR 0.26: shadow pass, geometry only */
 static void meshObjectRenderDepth(polygonobject *object);
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+static void mgForgetMesh(meshdata *mesh);     /* PC VR 0.33 */
+static bool32 mgRender(polygonobject *object, materialentry *materials, sdword iColorScheme, bool32 lit, bool32 enableBlend);
+#endif
 
 void meshSpecObjectRender(polygonobject *object, materialentry *materials, sdword iColorScheme);
 
@@ -1424,6 +1428,9 @@ void meshFree(meshdata *mesh)
 #if MESH_RETAIN_FILENAMES
     memFree(mesh->fileName);
 #endif
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+    mgForgetMesh(mesh);
+#endif
     memFree((void *)mesh);
 }
 
@@ -1827,6 +1834,19 @@ void meshObjectRender(polygonobject *object, materialentry *materials, sdword iC
     glShadeModel(mode);
 
     enableBlend = bFade;
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+    /* PC VR 0.33: from the card too, unless a debug view needs the old loop */
+    if (!g_WireframeHack && !g_SpecificPoly && mgRender(object, materials, iColorScheme, FALSE, enableBlend))
+    {
+        glShadeModel(GL_SMOOTH);
+        if (!usingShader) glLightModelf(GL_LIGHT_MODEL_TWO_SIDE, GL_FALSE);
+        if (enableBlend)
+        {
+            glDisable(GL_BLEND);
+        }
+        return;
+    }
+#endif
 
     if (g_WireframeHack)
     {
@@ -2062,6 +2082,366 @@ void meshObjectRender(polygonobject *object, materialentry *materials, sdword iC
 }
 
 
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+/*-----------------------------------------------------------------------------
+    PC VR 0.33: ship models kept on the graphics card.
+
+    The game sends every triangle of every hull one vertex at a time
+    (glBegin / glNormal / glVertex), twice a frame in the headset and again
+    for the ink outlines. With the per-pixel hull shader a part's vertices
+    never change - position, texture coordinates, and its flat and smooth
+    normals - so each part is laid out once in a vertex buffer, split into
+    runs of triangles that share a material, and drawn with one call per
+    run. Each run still sets its material exactly as before, and takes the
+    flat or smooth normals the original loop would have sent.
+
+    Parts are looked up by address in a small hash table. meshFree drops a
+    mesh's parts (their memory may be reused), and the table starts over if
+    the GL context is ever recreated. HW_NO_MESH_VBO=1 turns it off.
+----------------------------------------------------------------------------*/
+#include <SDL2/SDL.h>
+typedef void (APIENTRY *mgGenBuffers_t)(int n, unsigned int* ids);
+typedef void (APIENTRY *mgDeleteBuffers_t)(int n, unsigned int const* ids);
+typedef void (APIENTRY *mgBindBuffer_t)(unsigned int target, unsigned int id);
+typedef void (APIENTRY *mgBufferData_t)(unsigned int target, ptrdiff_t size, void const* data, unsigned int usage);
+#define MG_ARRAY_BUFFER 0x8892
+#define MG_STATIC_DRAW  0x88E4
+#define MG_STRIDE       (11 * sizeof(GLfloat))      /* position, flat normal, smooth normal, uv */
+#define MG_OFS_FLAT     ((void*)(3 * sizeof(GLfloat)))
+#define MG_OFS_SMOOTH   ((void*)(6 * sizeof(GLfloat)))
+#define MG_OFS_UV       ((void*)(9 * sizeof(GLfloat)))
+#define MG_TOMBSTONE    ((polygonobject*)1)
+
+typedef struct
+{
+    sdword first, count, material;
+} mgrun;
+
+typedef struct
+{
+    polygonobject *object;          /* NULL: empty, MG_TOMBSTONE: removed */
+    polyentry *polys;               /* checked on lookup */
+    sdword nPolygons;
+    unsigned int vbo;
+    mgrun *runs;
+    sdword nRuns;
+    real32 radius;                  /* for the ink-line sizing */
+} mgentry;
+
+static struct
+{
+    int tried, ok, off;
+    mgGenBuffers_t gen;
+    mgDeleteBuffers_t del;
+    mgBindBuffer_t bind;
+    mgBufferData_t data;
+    mgentry *table;
+    udword size, used;              /* used counts tombstones too */
+    void *context;
+    udword built;
+} mg;
+
+static udword mgHash(void const *p, udword size)
+{
+    uintptr_t h = (uintptr_t)p;
+
+    h = (h ^ (h >> 15)) * 0x9E3779B1u;
+    return (udword)(h ^ (h >> 16)) & (size - 1);
+}
+
+static bool32 mgInit(void)
+{
+    if (!mg.tried)
+    {
+        mg.tried = 1;
+        mg.off = getenv("HW_NO_MESH_VBO") != NULL;
+        mg.gen = (mgGenBuffers_t)SDL_GL_GetProcAddress("glGenBuffers");
+        mg.del = (mgDeleteBuffers_t)SDL_GL_GetProcAddress("glDeleteBuffers");
+        mg.bind = (mgBindBuffer_t)SDL_GL_GetProcAddress("glBindBuffer");
+        mg.data = (mgBufferData_t)SDL_GL_GetProcAddress("glBufferData");
+        mg.ok = !mg.off && mg.gen && mg.del && mg.bind && mg.data;
+        SDL_Log("VR: ship models %s", mg.ok ? "kept on the graphics card" : "sent per vertex");
+    }
+    if (mg.ok && mg.context != SDL_GL_GetCurrentContext())
+    {
+        /* a new context: the old buffers are gone with the old one */
+        udword i;
+
+        for (i = 0; i < mg.size; i++)
+        {
+            if (mg.table[i].object != NULL && mg.table[i].object != MG_TOMBSTONE)
+            {
+                free(mg.table[i].runs);
+            }
+        }
+        free(mg.table);
+        mg.table = NULL;
+        mg.size = mg.used = 0;
+        mg.context = SDL_GL_GetCurrentContext();
+    }
+    return mg.ok;
+}
+
+static mgentry *mgSlot(polygonobject *object, bool32 forInsert)
+{
+    udword i, tomb = UDWORD_Max;
+
+    if (mg.size == 0)
+    {
+        return NULL;
+    }
+    for (i = mgHash(object, mg.size); ; i = (i + 1) & (mg.size - 1))
+    {
+        mgentry *e = &mg.table[i];
+
+        if (e->object == object)
+        {
+            return e;
+        }
+        if (e->object == MG_TOMBSTONE && tomb == UDWORD_Max)
+        {
+            tomb = i;
+        }
+        if (e->object == NULL)
+        {
+            return forInsert ? &mg.table[tomb != UDWORD_Max ? tomb : i] : NULL;
+        }
+    }
+}
+
+static void mgGrow(void)
+{
+    mgentry *old = mg.table;
+    udword oldSize = mg.size, i;
+
+    mg.size = oldSize ? oldSize * 2 : 1024;
+    mg.table = (mgentry *)calloc(mg.size, sizeof(mgentry));
+    mg.used = 0;
+    for (i = 0; i < oldSize; i++)
+    {
+        if (old[i].object != NULL && old[i].object != MG_TOMBSTONE)
+        {
+            *mgSlot(old[i].object, TRUE) = old[i];
+            mg.used++;
+        }
+    }
+    free(old);
+}
+
+static void mgRelease(mgentry *e)
+{
+    mg.del(1, &e->vbo);
+    free(e->runs);
+    memset(e, 0, sizeof(*e));
+    e->object = MG_TOMBSTONE;
+}
+
+/* meshFree: forget the parts of a mesh about to go */
+static void mgForgetMesh(meshdata *mesh)
+{
+    sdword i;
+
+    if (!mg.ok || mg.size == 0)
+    {
+        return;
+    }
+    for (i = 0; i < mesh->nPolygonObjects; i++)
+    {
+        mgentry *e = mgSlot(&mesh->object[i], FALSE);
+
+        if (e != NULL)
+        {
+            mgRelease(e);
+        }
+    }
+}
+
+static mgentry *mgGet(polygonobject *object)
+{
+    mgentry *e;
+    GLfloat *buf, *w;
+    polyentry *polygon;
+    vertexentry *vertexList = object->pVertexList;
+    normalentry *normalList = object->pNormalList;
+    sdword iPoly, k, currentMaterial = -1, nRuns = 0;
+    real32 r2 = 0.0f;
+
+    if (!mgInit() || object->nPolygons <= 0)
+    {
+        return NULL;
+    }
+    e = mgSlot(object, FALSE);
+    if (e != NULL)
+    {
+        if (e->polys == object->pPolygonList && e->nPolygons == object->nPolygons)
+        {
+            return e;
+        }
+        mgRelease(e);                       /* the address was reused */
+    }
+    if ((mg.used + 1) * 2 > mg.size)
+    {
+        mgGrow();
+    }
+    buf = (GLfloat *)malloc((size_t)object->nPolygons * 3 * MG_STRIDE);
+    if (buf == NULL)
+    {
+        return NULL;
+    }
+    e = mgSlot(object, TRUE);
+    if (e->object != MG_TOMBSTONE)
+    {
+        mg.used++;
+    }
+    memset(e, 0, sizeof(*e));
+    e->object = object;
+    e->polys = object->pPolygonList;
+    e->nPolygons = object->nPolygons;
+    /* runs of one material, in the original drawing order */
+    for (polygon = object->pPolygonList, iPoly = 0; iPoly < object->nPolygons; iPoly++, polygon++)
+    {
+        if (polygon->iMaterial != currentMaterial)
+        {
+            currentMaterial = polygon->iMaterial;
+            nRuns++;
+        }
+    }
+    e->runs = (mgrun *)malloc(sizeof(mgrun) * nRuns);
+    currentMaterial = -1;
+    w = buf;
+    for (polygon = object->pPolygonList, iPoly = 0; iPoly < object->nPolygons; iPoly++, polygon++)
+    {
+        uword iv[3];
+        real32 const st[3][2] = {{polygon->s0, polygon->t0}, {polygon->s1, polygon->t1}, {polygon->s2, polygon->t2}};
+        normalentry const *face = &normalList[polygon->iFaceNormal];
+
+        if (polygon->iMaterial != currentMaterial)
+        {
+            currentMaterial = polygon->iMaterial;
+            e->runs[e->nRuns].first = iPoly * 3;
+            e->runs[e->nRuns].count = 0;
+            e->runs[e->nRuns].material = currentMaterial;
+            e->nRuns++;
+        }
+        e->runs[e->nRuns - 1].count += 3;
+        iv[0] = polygon->iV0; iv[1] = polygon->iV1; iv[2] = polygon->iV2;
+        for (k = 0; k < 3; k++)
+        {
+            vertexentry const *v = &vertexList[iv[k]];
+            uword in = (uword)v->iVertexNormal;
+            normalentry const *smooth = (in != UWORD_Max) ? &normalList[in] : face;
+
+            *w++ = v->x; *w++ = v->y; *w++ = v->z;
+            *w++ = face->x; *w++ = face->y; *w++ = face->z;
+            *w++ = smooth->x; *w++ = smooth->y; *w++ = smooth->z;
+            *w++ = st[k][0]; *w++ = st[k][1];
+        }
+    }
+    for (k = 0; k < object->nVertices; k++)
+    {
+        real32 d2 = vertexList[k].x * vertexList[k].x + vertexList[k].y * vertexList[k].y
+                  + vertexList[k].z * vertexList[k].z;
+
+        r2 = d2 > r2 ? d2 : r2;
+    }
+    e->radius = (real32)sqrt(r2);
+    mg.gen(1, &e->vbo);
+    mg.bind(MG_ARRAY_BUFFER, e->vbo);
+    mg.data(MG_ARRAY_BUFFER, (ptrdiff_t)object->nPolygons * 3 * MG_STRIDE, buf, MG_STATIC_DRAW);
+    mg.bind(MG_ARRAY_BUFFER, 0);
+    free(buf);
+    mg.built++;
+    return e;
+}
+
+static void mgArraysOn(mgentry *e, void *normalOffset)
+{
+    mg.bind(MG_ARRAY_BUFFER, e->vbo);
+    glVertexPointer(3, GL_FLOAT, MG_STRIDE, (void*)0);
+    glNormalPointer(GL_FLOAT, MG_STRIDE, normalOffset);
+    glTexCoordPointer(2, GL_FLOAT, MG_STRIDE, MG_OFS_UV);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_NORMAL_ARRAY);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glDisableClientState(GL_COLOR_ARRAY);
+}
+
+static void mgArraysOff(void)
+{
+    glDisableClientState(GL_NORMAL_ARRAY);
+    glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    glDisableClientState(GL_VERTEX_ARRAY);
+    mg.bind(MG_ARRAY_BUFFER, 0);
+}
+
+/* the shader-lit hull, its ink outline - all from the card. lit: the
+   per-pixel shader is bound (meshObjectRenderLit); otherwise the game's
+   plain path (meshObjectRender: asteroids, textured parts, mesh debris) */
+static bool32 mgRender(polygonobject *object, materialentry *materials, sdword iColorScheme,
+                       bool32 lit, bool32 enableBlend)
+{
+    mgentry *e = mgGet(object);
+    sdword r;
+
+    if (e == NULL)
+    {
+        return FALSE;
+    }
+    alodIncPolys(object->nPolygons);
+    mgArraysOn(e, MG_OFS_SMOOTH);
+    for (r = 0; r < e->nRuns; r++)
+    {
+        meshCurrentMaterial(&materials[e->runs[r].material], iColorScheme);
+        if (lit)
+        {
+            vrLitMaterial();
+        }
+        if (enableBlend)
+        {
+            glEnable(GL_BLEND);
+        }
+        glNormalPointer(GL_FLOAT, MG_STRIDE,
+                        (meshPolyMode == MPM_Flat || meshPolyMode == MPM_Texture) ? MG_OFS_FLAT : MG_OFS_SMOOTH);
+        glDrawArrays(GL_TRIANGLES, e->runs[r].first, e->runs[r].count);
+    }
+    if (!lit)
+    {
+        mgArraysOff();
+        return TRUE;
+    }
+    vrLitEnd();
+    if (!bFade && vrLitOutlineBegin(e->radius))
+    {
+        glNormalPointer(GL_FLOAT, MG_STRIDE, MG_OFS_SMOOTH);
+        glDrawArrays(GL_TRIANGLES, 0, object->nPolygons * 3);
+        vrLitOutlineEnd();
+    }
+    mgArraysOff();
+    return TRUE;
+}
+
+/* the shadow map's depth-only pass */
+static bool32 mgRenderDepth(polygonobject *object)
+{
+    mgentry *e = mgGet(object);
+
+    if (e == NULL)
+    {
+        return FALSE;
+    }
+    mg.bind(MG_ARRAY_BUFFER, e->vbo);
+    glVertexPointer(3, GL_FLOAT, MG_STRIDE, (void*)0);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glDisableClientState(GL_NORMAL_ARRAY);
+    glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    glDisableClientState(GL_COLOR_ARRAY);
+    glDrawArrays(GL_TRIANGLES, 0, object->nPolygons * 3);
+    glDisableClientState(GL_VERTEX_ARRAY);
+    mg.bind(MG_ARRAY_BUFFER, 0);
+    return TRUE;
+}
+#endif
+
 /*-----------------------------------------------------------------------------
     Name        : meshObjectRenderDepth
     Description : PC VR 0.26: the triangles alone, for the shadow depth map
@@ -2072,6 +2452,12 @@ static void meshObjectRenderDepth(polygonobject *object)
     vertexentry *vertexList = object->pVertexList;
     polyentry *polygon = object->pPolygonList;
 
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+    if (mgRenderDepth(object))
+    {
+        return;
+    }
+#endif
     glBegin(GL_TRIANGLES);
     for (iPoly = 0; iPoly < object->nPolygons; iPoly++, polygon++)
     {
@@ -2141,6 +2527,17 @@ void meshObjectRenderLit(polygonobject *object, materialentry *materials, sdword
     rndLightingEnable(FALSE);
 #if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
     perPixel = vrLitBegin(&object->pVertexList[0].x, object->nVertices, sizeof(vertexentry), object);
+    if (perPixel && !g_WireframeHack && mgRender(object, materials, iColorScheme, TRUE, bFade))
+    {
+        glShadeModel(GL_SMOOTH);
+        if (!usingShader) glLightModelf(GL_LIGHT_MODEL_TWO_SIDE, GL_FALSE);
+        if (bFade)
+        {
+            glDisable(GL_BLEND);
+        }
+        rndLightingEnable(TRUE);            //as the end of this function does
+        return;
+    }
 #endif
 
     vertexList = object->pVertexList;                       //get base of vertex list

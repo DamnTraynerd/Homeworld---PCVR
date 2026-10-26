@@ -151,6 +151,7 @@ static struct
     int uDmgCount, uDmgU, uDmgV, uDmgDir, uDmgInfo, uDmgMat;
     bool32 decalGrad;               /* PC VR 0.32: shader skips marks a pixel isn't under */
     real32 shipEyeZ;                /* its centre's depth in eye space */
+    sdword shipLod;                 /* PC VR 0.33: its detail level */
 
     bool32 inUse;                   /* program bound for the current object */
 
@@ -821,6 +822,12 @@ bool32 vrLitOutlineBegin(real32 partRadius)
     {
         return FALSE;
     }
+    /* PC VR 0.33: a ship small enough to be drawn with a simplified model
+       is too small for its ink line to show - skip the second drawing */
+    if (vl.shipRadius > 0.0f && vl.shipLod >= 2 && vrActive())
+    {
+        return FALSE;
+    }
     glGetIntegerv(GL_VIEWPORT, viewport);
     /* PC VR 0.29: lines scale with how big the ship is on screen, and are
        left off altogether when it is small - a fixed width turned distant
@@ -909,6 +916,7 @@ void vrLitShipSize(real32 radius)
     real32 mv[16];
 
     vl.shipRadius = radius;
+    vl.shipLod = 0;
     vl.dmgCount = 0;
     vl.allCount = 0;
     if (radius > 0.0f)
@@ -936,6 +944,7 @@ void vrLitShipDamage(void *ship)
     sdword count, i;
 
     vl.allCount = 0;
+    vl.shipLod = ship != NULL ? ((SpaceObj *)ship)->currentLOD : 0;
     if (vl.shipRadius <= 0.0f || ship == NULL || vrEyeLightingMode() <= 0
         || !vrBattleDamageShown() || !vlDecalLoad())
     {

@@ -2,9 +2,23 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.32.1"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.33"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.33 — ship models on the graphics card
+- **Ship models are kept on the graphics card.** The game used to send
+  every triangle of every hull one vertex at a time, for each eye and again
+  for the ink outlines and the shadow map. Each model part is now uploaded
+  once and drawn with a handful of calls. Hulls, asteroids, textured parts,
+  debris and shadows all use it. Pictures are pixel-for-pixel the same.
+  (HW_NO_MESH_VBO=1 turns it off, for comparison.)
+- **No more stall while pointing through the HUD.** Checking whether a
+  laser is over interface or see-through space made the game wait for the
+  graphics card every frame; that check now runs in the background.
+- **No ink outlines on simplified ships.** Ships drawn with a simplified
+  model are too small for their outline to show, so the second drawing
+  for the outline is skipped.
 
 ## 0.32.1 — detail by on-screen size, Reduced effects, lighter small-craft damage
 - **Ship detail follows what you can see.** In the headset each ship's
