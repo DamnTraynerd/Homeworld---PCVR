@@ -2,9 +2,37 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.33"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.33.1"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.33.1 — steadier jumps and sensor map
+- **Jumps keep the way you're facing.** Following a ship (right stick
+  click, left trigger, focus box), going to the Mothership and leaving the
+  sensor view used Homeworld's camera focus, which turns the camera to
+  face a far-off target. In the headset that turned the whole battle
+  around you, and over a session tilted the view toward edge-on. The view
+  now slides to the new target and keeps your heading and tilt.
+- **No more being thrown to a corner of the sensor map.** Every few
+  seconds the game re-checked its camera focus and, finding the map had
+  cleared it, re-focused on the fleet at the battle view's distance,
+  snapping the map in to close range. That check now waits while the map
+  is open, and the map holds its own zoom and centre if anything else
+  moves the camera.
+- **Gliding the map is steady at any zoom.** Zoomed right out, a short
+  push used to cross half the map; glide speed is now capped by the map's
+  size. The edge of the map no longer moves as you zoom, so zooming back
+  in can't yank the view toward it.
+- **The left stick always glides on the sensor map.** With the left laser
+  over a ship icon, the zoom-toward-a-ship latch used to leave the stick
+  doing nothing.
+- **The sensor map sits lower** - about waist height and a little nearer -
+  so you point down onto it instead of along it.
+- **Steadier move aiming.** When the laser meets the movement plane at a
+  shallow angle, the destination follows more smoothly instead of leaping,
+  and on the sensor map it stays on the map.
+- The log notes when a jump would have turned you ("jump kept your
+  heading") and when the map had to be held.
 
 ## 0.33 — ship models on the graphics card
 - **Ship models are kept on the graphics card.** The game used to send

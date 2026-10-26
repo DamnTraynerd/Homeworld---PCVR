@@ -7,6 +7,9 @@
 //  Created 7/3/1997 by gshaw
 // =============================================================================
 
+#if defined(HW_ENABLE_VR)
+#include "vrworld.h"
+#endif
 #include "CameraCommand.h"
 
 #include "Alliance.h"
@@ -200,6 +203,15 @@ void ccCollapseFocusStack(CameraCommand *cameracommand)
     {
         return;
     }
+#if defined(HW_ENABLE_VR)
+    /* PC VR 0.33.1: the headset's sensor map holds the camera itself, with
+       the focus cleared on purpose - re-focusing on the fleet here reset
+       the camera distance and snapped the map in to close range */
+    if (vrWorldSensorsOverlayActive())
+    {
+        return;
+    }
+#endif
 
     CollapseCount = 0;
 

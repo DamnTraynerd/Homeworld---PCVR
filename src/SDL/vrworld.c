@@ -228,6 +228,8 @@ static struct {
     bool32  moveActive;
     sdword  moveHand;
     vector  moveDestination;        /* point on the ray at cursorDist */
+    bool32  moveAimFresh;           /* PC VR 0.33.1: next aim point taken as is */
+    void*   sensorEntry;            /* PC VR 0.33.1: focus entry the map last wrote */
     /* PC VR 0.10 move: the destination is where the beam meets the
        movement plane (through the selection), raised or lowered by
        moveHeight; on an object it snaps to the object instead */
@@ -348,6 +350,9 @@ static bool32 vrwPlayerShipSelectable(SpaceObjRotImpTarg const* obj);
 
 /* Place the move cursor on a hand's ray at the current depth. Shared so the
    destination is consistent whether the ray moved or the depth did. */
+static void vrwSensorsFleetCentre(vector* out);   /* PC VR 0.33.1, below */
+static void vrwCameraTouched(sdword flags);
+
 static void vrwMoveRecompute(sdword hand)
 {
     vrwray const* ray = &vrw.ray[hand];
@@ -392,9 +397,48 @@ static void vrwMoveRecompute(sdword hand)
         t = (vrw.movePlaneZ - ray->origin.z) / ray->dir.z;
         if (t > 0.0f && t < VRW_RAY_LENGTH)
         {
-            vrw.cursorDist = t;
-            vrw.moveDestination.x = ray->origin.x + ray->dir.x * t;
-            vrw.moveDestination.y = ray->origin.y + ray->dir.y * t;
+            real32 x = ray->origin.x + ray->dir.x * t;
+            real32 y = ray->origin.y + ray->dir.y * t;
+            real32 steep = ray->dir.z < 0.0f ? -ray->dir.z : ray->dir.z;
+            real32 follow;
+
+            /* PC VR 0.33.1: on the sensor map, keep the point on the map -
+               within the area the view can show around the fleet - so a
+               beam skimming the plane can't send it off past the edge */
+            if (vrw.sensorsOverlay)
+            {
+                vector centre;
+                real32 reach = vrWorldSensorsSpan() * 1.05f, dx, dy, d;
+
+                vrwSensorsFleetCentre(&centre);
+                dx = x - centre.x;
+                dy = y - centre.y;
+                d = fsqrt(dx * dx + dy * dy);
+                if (d > reach && d > 0.0f)
+                {
+                    x = centre.x + dx * reach / d;
+                    y = centre.y + dy * reach / d;
+                }
+            }
+            /* ... and when the beam meets the plane at a shallow angle
+               (under about 15 degrees), where a tiny wrist movement moves
+               the point a long way, it follows the beam more slowly - the
+               shallower, the steadier. Steep aims respond at once. */
+            follow = steep >= 0.26f ? 1.0f : (steep / 0.26f > 0.12f ? steep / 0.26f : 0.12f);
+            if (vrw.moveAimFresh || vrw.moveSnapped)
+            {
+                follow = 1.0f;
+                vrw.moveAimFresh = FALSE;
+            }
+            vrw.moveDestination.x += (x - vrw.moveDestination.x) * follow;
+            vrw.moveDestination.y += (y - vrw.moveDestination.y) * follow;
+            {
+                real32 ox = vrw.moveDestination.x - ray->origin.x;
+                real32 oy = vrw.moveDestination.y - ray->origin.y;
+                real32 oz = vrw.movePlaneZ - ray->origin.z;
+
+                vrw.cursorDist = fsqrt(ox * ox + oy * oy + oz * oz);
+            }
         }
     }
     vrw.moveDestination.z = vrw.movePlaneZ + vrw.moveHeight;
@@ -417,6 +461,10 @@ udword vrWorldGameCameraAge(void)
    and then clash with the real definitions. */
 static Camera* vrwActualCamera(void);
 static Camera* vrwRememberCamera(void);
+static void vrwKeepHeadingBegin(void);       /* PC VR 0.33.1, below */
+static void vrwKeepHeadingEnd(void);
+#define VRW_KEEP_HEADING(statement) \
+    do { vrwKeepHeadingBegin(); statement; vrwKeepHeadingEnd(); } while (0)
 
 void vrWorldSetAimAssist(real32 coneTan)
 {
@@ -435,6 +483,40 @@ bool32 vrWorldFrameBegin(real32 const anchorPos[3], real32 const anchorQuat[4], 
     if (!gameIsRunning || mrCamera == NULL)
     {
         return FALSE;
+    }
+    /* PC VR 0.33.1: hold the sensor map's zoom and centre against the game.
+       Every few seconds Homeworld checks its camera focus; opening the map
+       empties it, so the game re-focused on the fleet and reset the camera
+       to its default distance - the map snapped in to close range wherever
+       its centre happened to be. Only when something else has changed the
+       camera is it put back, so this never fights the per-tick easing. */
+    if (vrw.sensorsOverlay)
+    {
+        Camera* remember = vrwRememberCamera();
+        void* entry = (void*)currentCameraStackEntry(&universe.mainCameraCommand);
+        real32 want = vrw.sensorDistance;
+        vector d;
+
+        vecSub(d, remember->lookatpoint, vrw.sensorLookat);
+        if (entry != vrw.sensorEntry
+            || remember->distance < want * 0.95f || remember->distance > want * 1.05f
+            || vecMagnitudeSquared(d) > (want * 0.01f) * (want * 0.01f))
+        {
+            Camera* actual = vrwActualCamera();
+
+            if (vrw.sensorEntry != NULL)
+            {
+                SDL_Log("VR: sensor map held (the game had moved the camera to %.0f)", remember->distance);
+            }
+            actual->distance = remember->distance = want;
+            actual->lookatpoint = remember->lookatpoint = vrw.sensorLookat;
+            vrwCameraTouched(CAM_USER_MOVED | CAM_USER_ZOOMED);
+            vrw.sensorEntry = entry;
+        }
+    }
+    else
+    {
+        vrw.sensorEntry = NULL;
     }
 
     /* The sensor view deliberately does NOT hold the camera here.
@@ -1236,13 +1318,13 @@ bool32 vrWorldCommand(vrworldcommand cmd, sdword arg)
 
         case VRW_CMD_SELECT_ALL: return vrwSelectAllVisible();
         case VRW_CMD_MOTHERSHIP:
-            ccFocusOnMyMothership(&universe.mainCameraCommand);
+            VRW_KEEP_HEADING(ccFocusOnMyMothership(&universe.mainCameraCommand));
             break;
         case VRW_CMD_FOCUS_NEXT:
-            ccForwardFocus(&universe.mainCameraCommand);
+            VRW_KEEP_HEADING(ccForwardFocus(&universe.mainCameraCommand));
             break;
         case VRW_CMD_FOCUS_PREV:
-            ccCancelFocus(&universe.mainCameraCommand);
+            VRW_KEEP_HEADING(ccCancelFocus(&universe.mainCameraCommand));
             break;
         case VRW_CMD_SENSORS:
             /* Not the manager. The map's whole content is already geometry in
@@ -2790,6 +2872,7 @@ bool32 vrWorldMoveBegin(sdword hand)
     }
     selCentrePointCompute();
     vrw.moveActive = TRUE;
+    vrw.moveAimFresh = TRUE;
     vrw.moveHand = hand;
     vrw.cursorManual = FALSE;
     vrw.movePlaneZ = selCentrePoint.z;
@@ -3587,6 +3670,40 @@ static Camera* vrwRememberCamera(void)
     return &currentCameraStackEntry(&universe.mainCameraCommand)->remembercam;
 }
 
+/* PC VR 0.33.1: Homeworld's focus commands turn the camera to face a far
+   target from where it was (and popping the focus stack restores whatever
+   heading that entry last had). On a monitor that's a swoop; in the
+   headset the camera's heading is which way the whole battle faces around
+   the player, so they arrived turned somewhere new. Every focus change the
+   VR controls make keeps the heading and tilt the player had: the view
+   slides to the new target instead. */
+static real32 vrwKeepAngle, vrwKeepDecl;
+
+static void vrwKeepHeadingBegin(void)
+{
+    vrwKeepAngle = vrwActualCamera()->angle;
+    vrwKeepDecl = vrwActualCamera()->declination;
+}
+
+static void vrwKeepHeadingEnd(void)
+{
+    Camera* remember = vrwRememberCamera();
+    real32 turn = remember->angle - vrwKeepAngle;
+
+    while (turn > PI) turn -= TWOPI;
+    while (turn < -PI) turn += TWOPI;
+    if (turn > 0.09f || turn < -0.09f
+        || remember->declination - vrwKeepDecl > 0.09f || remember->declination - vrwKeepDecl < -0.09f)
+    {
+        SDL_Log("VR: jump kept your heading (the game would have turned %.0f deg, tilted %.0f deg)",
+                turn * 57.29578f, (remember->declination - vrwKeepDecl) * 57.29578f);
+    }
+    remember->angle = vrwKeepAngle;
+    remember->declination = vrwKeepDecl;
+    cameraSetEyePosition(remember);
+}
+
+
 static void vrwCameraTouched(sdword flags)
 {
     universe.mainCameraCommand.UserControlled |= flags;
@@ -3624,7 +3741,7 @@ void vrWorldCameraFocusSelection(void)
     }
     if (vrw.worldValid && selSelected.numShips > 0)
     {
-        ccFocus(&universe.mainCameraCommand, (FocusCommand*)&selSelected);
+        VRW_KEEP_HEADING(ccFocus(&universe.mainCameraCommand, (FocusCommand*)&selSelected));
         tutGameMessage("KB_Focus");
     }
 }
@@ -3644,7 +3761,7 @@ bool32 vrWorldFollowSelection(void)
     }
     else
     {
-        ccFocus(&universe.mainCameraCommand, (FocusCommand*)&selSelected);
+        VRW_KEEP_HEADING(ccFocus(&universe.mainCameraCommand, (FocusCommand*)&selSelected));
         tutGameMessage("KB_Focus");
     }
     vrw.followShip = selSelected.numShips == 1 ? (void*)selSelected.ShipPtr[0] : NULL;
@@ -3692,7 +3809,7 @@ bool32 vrWorldFollowPointed(sdword hand)
     vrw.freeLook = FALSE;
     one.numShips = 1;
     one.ShipPtr[0] = (Ship*)obj;
-    ccFocus(&universe.mainCameraCommand, (FocusCommand*)&one);
+    VRW_KEEP_HEADING(ccFocus(&universe.mainCameraCommand, (FocusCommand*)&one));
     vrw.followShip = (void*)obj;
     SDL_Log("VR: left trigger follow objtype %d", (int)obj->objtype);
     return TRUE;
@@ -3746,7 +3863,7 @@ bool32 vrWorldFocusBox(real32 const eye[3], real32 const axes[3][3], real32 cons
         vrWorldToggleSensors();                     //down to the normal view first
     }
     vrw.freeLook = FALSE;
-    ccFocus(&universe.mainCameraCommand, (FocusCommand*)&group);
+    VRW_KEEP_HEADING(ccFocus(&universe.mainCameraCommand, (FocusCommand*)&group));
     vrw.followShip = group.numShips == 1 ? (void*)group.ShipPtr[0] : NULL;
     SDL_Log("VR: focus box - following %d object(s)", (int)group.numShips);
     return TRUE;
@@ -3896,7 +4013,7 @@ bool32 vrWorldToggleSensors(void)
            written through them lands on a camera nobody is looking out of.
            That is what made the view open at whatever close-up the pop had
            restored instead of at the whole battlespace. */
-        ccCancelFocus(&universe.mainCameraCommand);
+        VRW_KEEP_HEADING(ccCancelFocus(&universe.mainCameraCommand));
 
         actual = vrwActualCamera();
         remember = vrwRememberCamera();
@@ -4227,7 +4344,10 @@ static bool32 vrwSensorsKeepOnMap(vector* p)
 {
     Node* node;
     blob* best = NULL;
-    real32 bestGap = 0.0f, margin = vrw.sensorDistance * 0.35f;
+    /* PC VR 0.33.1: a fixed share of the map, not of the zoom distance - with
+       the zoom, zooming out let the view wander far off and zooming back in
+       shrank the allowed area, so the next glide snapped it to a corner */
+    real32 bestGap = 0.0f, margin = vrWorldSensorsSpan() * 0.25f;
     sdword sensorLevel = universe.curPlayerPtr != NULL
                        ? universe.curPlayerPtr->sensorLevel : 0;
 
@@ -4309,7 +4429,19 @@ void vrWorldGlide(real32 forward, real32 right, real32 yawFromView, real32 secon
        distance as the battle view, which on the map is most of the screen a
        second - far too fast to steer. Slower there, and both ease in and
        out instead of starting and stopping dead. */
-    speed = vrw.sensorsOverlay ? vrw.sensorDistance * 0.28f : cam->distance * 0.8f;
+    /* PC VR 0.33.1: on the map, never faster than the map's own size allows -
+       zoomed right out, a short push used to cross half the map */
+    if (vrw.sensorsOverlay)
+    {
+        real32 span = vrWorldSensorsSpan();
+        real32 basis = vrw.sensorDistance < span * 0.8f ? vrw.sensorDistance : span * 0.8f;
+
+        speed = basis * 0.28f;
+    }
+    else
+    {
+        speed = cam->distance * 0.8f;
+    }
     {
         real32 tx = (gx * forward + gy * right) * speed;
         real32 ty = (gy * forward - gx * right) * speed;

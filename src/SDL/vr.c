@@ -209,6 +209,8 @@ static bool32 vrCinemaMovie(void)
 #define VR_TABLE_AHEAD  1.00f   /* metres in front of the eyes */
 #define VR_TABLE_BELOW  0.45f   /* metres below the eyes */
 #define VR_TABLE_DIST   1.10f   /* view distance: the battle's size */
+#define VR_MAP_DROP     0.35f   /* PC VR 0.33.1: sensor map this much lower ... */
+#define VR_MAP_PULL     0.25f   /* ... and this much nearer, to point down at it */
 #define VR_VIEW_DIST_MIN 0.08f
 #define VR_VIEW_DIST_MAX 40.0f
 #define VR_TABLE_RIM_RADIUS 0.05f   /* the focus marker on the movement plane */
@@ -471,6 +473,8 @@ typedef struct {
     bool32       viewPlaced;
     XrVector3f   viewPos;           /* LOCAL metres */
     real32       viewYaw;           /* radians about +Y */
+    real32       mapLower;          /* PC VR 0.33.1: 0..1, sensor map lowered */
+    XrTime       mapLowerAt;
     real32       viewDist;          /* metres; bigger = bigger battle */
     real32       viewDistBeforeSensors;
     bool32       viewLogPending;
@@ -2482,6 +2486,42 @@ static bool32 vrViewAnchor(XrPosef* out, real32* scaleOut, XrTime time)
             out->position.x = vr.viewPos.x + offset.x;
             out->position.y = vr.viewPos.y + offset.y;
             out->position.z = vr.viewPos.z + offset.z;
+            /* PC VR 0.33.1: the sensor map sits lower and a little nearer -
+               about waist height - so the laser points down onto it. Level
+               with the hands, a move had to be aimed along the map, where a
+               twitch of the wrist threw the destination kilometres. Eased
+               over about half a second either way. */
+            {
+                real32 want = vrWorldSensorsOverlayActive() ? 1.0f : 0.0f;
+
+                if (vr.mapLowerAt != 0 && time > vr.mapLowerAt)
+                {
+                    real32 dt = (real32)((double)(time - vr.mapLowerAt) / 1e9);
+                    real32 step = dt / 0.5f;
+
+                    if (vr.mapLower < want)
+                    {
+                        vr.mapLower = vr.mapLower + step < want ? vr.mapLower + step : want;
+                    }
+                    else if (vr.mapLower > want)
+                    {
+                        vr.mapLower = vr.mapLower - step > want ? vr.mapLower - step : want;
+                    }
+                }
+                if (time > vr.mapLowerAt)
+                {
+                    vr.mapLowerAt = time;
+                }
+                if (vr.mapLower > 0.0f)
+                {
+                    real32 e = vr.mapLower * vr.mapLower * (3.0f - 2.0f * vr.mapLower);
+
+                    out->position.y -= VR_MAP_DROP * e;
+                    /* toward the head: back along the view's forward (-sin, 0, -cos) */
+                    out->position.x += sinf(vr.viewYaw) * VR_MAP_PULL * e;
+                    out->position.z += cosf(vr.viewYaw) * VR_MAP_PULL * e;
+                }
+            }
             *scaleOut = vr.scaleSmooth;
             if (vr.frameCount % 600 == 1 || vr.viewLogPending)
             {
@@ -6008,7 +6048,10 @@ static void vrUpdateInput(XrTime time)
                 if (mag > 0.15f && !vr.leftStickPushed)
                 {
                     vr.leftStickPushed = TRUE;
-                    vr.leftZoomShip = vrWorldHandShip(VR_HAND_LEFT);
+                    /* PC VR 0.33.1: never on the sensor map - the zoom can't
+                       run there, and the latch left the stick dead */
+                    vr.leftZoomShip = vrWorldSensorsOverlayActive() ? NULL
+                                    : vrWorldHandShip(VR_HAND_LEFT);
                     if (vr.leftZoomShip != NULL)
                     {
                         vrHapticPulse(VR_HAND_LEFT, 0.25f, 20000000);
