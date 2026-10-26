@@ -7117,7 +7117,13 @@ sdword vrEyeLightingMode(void)
     }
     if (!vr.eyeActive)
     {
-        return (!vrActive() && flat >= 0) ? flat : 0;
+        /* PC VR 0.30.1: playing on the monitor (no headset) uses the Hull
+           lighting setting too - battle damage decals need it */
+        if (!vrActive())
+        {
+            return flat >= 0 ? flat : vrSettings[VR_SET_LIGHTING];
+        }
+        return 0;
     }
     return vrSettings[VR_SET_LIGHTING];
 }

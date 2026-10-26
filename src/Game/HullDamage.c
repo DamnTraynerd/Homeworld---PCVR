@@ -587,7 +587,7 @@ void hdTestInject(struct Ship *ship)
 #define HDFX_SPARKS 1500
 #define HDFX_ARCS   96
 
-typedef struct { vector p, v; real32 born, life; } hdspark;
+typedef struct { vector p, v; real32 born, life, fall; } hdspark;
 typedef struct { Ship *ship; real32 pt[10][3]; sdword n; real32 until; } hdarc;
 
 static hdspark hdSparks[HDFX_SPARKS];
@@ -786,7 +786,7 @@ static void hdSpawnSparks(Ship *ship, real32 const pos[3], real32 const out[3], 
     {
         hdspark *s;
         real32 spread = 0.75f, u = (hdRand01() - 0.5f) * 2.0f * spread, v = (hdRand01() - 0.5f) * 2.0f * spread;
-        real32 speed = size * (4.0f + 8.0f * hdRand01());
+        real32 speed = size * (1.4f + 3.2f * hdRand01());   /* 0.30.1: slower, heavier */
         real32 l;
 
         dl.x = out[0] + a1[0] * u + a2[0] * v;
@@ -807,7 +807,8 @@ static void hdSpawnSparks(Ship *ship, real32 const pos[3], real32 const out[3], 
         vecScalarMultiply(s->v, dirW, speed);
         vecAddTo(s->v, ship->posinfo.velocity);
         s->born = universe.totaltimeelapsed;
-        s->life = 0.35f + 0.6f * hdRand01();
+        s->life = 0.9f + 1.1f * hdRand01();
+        s->fall = size * (2.2f + 1.6f * hdRand01());          /* they arc down as they cool */
     }
 }
 
@@ -962,6 +963,12 @@ void hdfxRender(void)
 
         if (now - s->born < s->life)
         {
+            real32 drag = 1.0f - 0.7f * dt;
+
+            /* weight: a pull down (the world's down, as the player sees it)
+               and drag, so sparks loft, slow and fall away */
+            s->v.z -= s->fall * dt;
+            s->v.x *= drag; s->v.y *= drag; s->v.z *= drag;
             s->p.x += s->v.x * dt; s->p.y += s->v.y * dt; s->p.z += s->v.z * dt;
             hdSparks[n++] = *s;
         }
@@ -989,7 +996,7 @@ void hdfxRender(void)
     /* two passes: a soft wide glow, then the hot core */
     for (n = 0; n < 2; n++)
     {
-        glLineWidth((n == 0 ? 5.0f : 2.0f) * scale);
+        glLineWidth((n == 0 ? 6.0f : 2.4f) * scale);
         glBegin(GL_LINES);
         for (i = 0; i < hdSparkCount; i++)
         {
@@ -1001,7 +1008,7 @@ void hdfxRender(void)
             else if (life < 0.65f){ r = 1.0f; g = 0.85f - (life - 0.3f) * 1.4f; b = 0.25f; }
             else                  { r = 1.0f - (life - 0.65f) * 1.8f; g = 0.3f - (life - 0.65f) * 0.6f; b = 0.08f; }
             a = n == 0 ? 0.28f : 1.0f;
-            vecScalarMultiply(tail, s->v, -0.045f);
+            vecScalarMultiply(tail, s->v, -0.07f);
             vecAddTo(tail, s->p);
             glColor4f(r * a, g * a, b * a, 1.0f);
             glVertex3fv((GLfloat *)&s->p);

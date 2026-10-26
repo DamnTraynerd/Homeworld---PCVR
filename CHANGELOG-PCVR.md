@@ -2,9 +2,16 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.30"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.30.1"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.30.1 — damage on the monitor, heavier sparks
+- **Playing on the monitor** (no headset) now uses the Hull lighting
+  setting too. It was always Classic there, so battle damage decals never
+  showed - only the smoke and fire did.
+- **Sparks are heavier**: slower, longer-lived, and they slow down and
+  arc downward as they cool instead of shooting straight out.
 
 ## 0.30 — battle damage decals, repairs, smoke, fire and sparks
 - **Damage decals**: hits now leave painted damage on the hull, lit with
