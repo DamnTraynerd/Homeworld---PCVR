@@ -20,6 +20,7 @@
 #include "glinc.h"
 #include "Globals.h"
 #include "Gun.h"
+#include "AimPoints.h"
 #include "LinkedList.h"
 #include "MadLinkIn.h"
 #include "MadLinkInDefs.h"
@@ -315,7 +316,9 @@ bool32 gunOrientGimbleGun(Ship *ship,Gun *gun,SpaceObjRotImpTarg *target)
 
     if (gunstatic->guntype == GUN_Gimble)
     {
+        aimBeamContext = gunstatic->bulletType == BULLET_Beam;      /* PC VR 0.31: beams sweep */
         aishipGetTrajectoryWithVelPrediction(ship,target,bulletspeed,&targetInWorldCoordSys);
+        aimBeamContext = FALSE;
 //        vecSub(targetInWorldCoordSys,target->posinfo.position,ship->posinfo.position);
 
         matMultiplyVecByMat(&targetInShipCoordSys,&targetInWorldCoordSys,&ship->rotinfo.coordsys);
@@ -699,6 +702,7 @@ void missileShoot(Ship *ship,Gun *gun,SpaceObjRotImpTarg *target)
     listAddNode(&universe.MissileList,&(missile->missilelink),missile);
 
     univAddObjToRenderListIf((SpaceObj *)missile,(SpaceObj *)ship);     // add missile to render list if parent ship is in render list
+    aimStatShot(ship, target, 2);                                        /* PC VR 0.31 test aid */
 
 //    if (gunstatic->burstFireTime == 0.0f)
     {
@@ -1100,6 +1104,7 @@ void gunShoot(Ship *ship, Gun *gun, SpaceObjRotImpTarg *target)
     listAddNode(&universe.BulletList,&(bullet->bulletlink),bullet);
 
     univAddObjToRenderListIf((SpaceObj *)bullet,(SpaceObj *)ship);     // add to render list if parent ship is in render list
+    aimStatShot(ship, target, bullet->bulletType == BULLET_Beam ? 1 : 0);   /* PC VR 0.31 test aid */
 
 //    if (gunstatic->burstFireTime == 0.0f)
     {

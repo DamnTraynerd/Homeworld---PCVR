@@ -11,6 +11,7 @@
 // =============================================================================
 
 #include "AIShip.h"
+#include "AimPoints.h"
 
 #include "AITrack.h"
 #include "Alliance.h"
@@ -392,7 +393,10 @@ void aishipGetTrajectoryWithVelPrediction(Ship *ship,SpaceObjRotImpTarg *target,
     real32 bullettraveltime;
     vector deltatarget;
 
-    vecSub(distToTargetVec,target->collInfo.collPosition,ship->posinfo.position); // MUST be relative to ship->posinfo.position, because
+    vector aim;
+
+    aimPointGet(ship, target, aimBeamContext, &aim);    /* PC VR 0.31: this attacker's own point on the target */
+    vecSub(distToTargetVec,aim,ship->posinfo.position); // MUST be relative to ship->posinfo.position, because
                                                                                   // later it is modified into the ship's coordinate system
                                                                                   // for gun firing, which is based on ship->posinfo.position
     if (bulletspeed <= DONTUSEVELOCITYPRED_IFBELOW)
@@ -415,7 +419,10 @@ settrajectory:
 
 void aishipGetTrajectory(Ship *ship,SpaceObjRotImpTarg *target,vector *trajectory)
 {
-    vecSub(*trajectory,target->collInfo.collPosition,ship->posinfo.position);
+    vector aim;
+
+    aimPointGet(ship, target, FALSE, &aim);             /* PC VR 0.31 */
+    vecSub(*trajectory,aim,ship->posinfo.position);
 }
 
 void aishipGetTrajectoryWithAngleCorrection(Ship *ship,SpaceObjRotImpTarg *target,vector *trajectory)
@@ -426,7 +433,12 @@ void aishipGetTrajectoryWithAngleCorrection(Ship *ship,SpaceObjRotImpTarg *targe
     futurepos.y += (ship->posinfo.velocity.y * 0.25f);
     futurepos.z += (ship->posinfo.velocity.z * 0.25f);
 
-    vecSub(*trajectory,target->collInfo.collPosition,futurepos);
+    {
+        vector aim;
+
+        aimPointGet(ship, target, FALSE, &aim);         /* PC VR 0.31 */
+        vecSub(*trajectory,aim,futurepos);
+    }
 }
 
 #define STATE_POINT_IN_DIRECTION    1
@@ -1782,7 +1794,13 @@ void aishipFlyMissileToTarget(Missile *missile,SpaceObjRotImpTarg *target)
     real32 distToTargetMagSqr, distToTargetMag;
     vector deltatarget;
 
-    vecSub(distToTargetVec,target->collInfo.collPosition,missile->posinfo.position);
+    {
+        vector aim;
+
+        /* PC VR 0.31: the point this missile was launched at */
+        aimPointForMissile(missile->missileID.missileNumber, missile->owner, target, &aim);
+        vecSub(distToTargetVec,aim,missile->posinfo.position);
+    }
 
     distToTargetMagSqr = vecMagnitudeSquared(distToTargetVec);
 

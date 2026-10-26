@@ -2,9 +2,30 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.30.1"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.31"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.31 — damage by chance, varied aim points
+- **Not every hit leaves a mark.** The chance grows with the weapon (guns
+  least, missiles and heavy shells most), the size of the hit against the
+  ship's toughness and how worn the ship already is; capital ships' armour
+  shrugs off more. A gun hit on a fresh Mothership marks about 1 time in
+  28, a missile on a frigate at 70% about 2 in 3. Hits landing on an
+  existing mark still deepen it.
+- **Fire and smoke by chance too.** Every 8 seconds each unrepaired mark may
+  catch fire: never above 85% health, increasingly likely below that and
+  near-certain for deep wounds below 25%. Fires burn 15-45 seconds, then go
+  out (and may flare up again). Sparks and arcs come only from burning marks.
+- **Ships aim at different parts of their targets.** Each attacker picks its
+  own point on each enemy - on frigates and bigger, mostly the model's own
+  hull points (gun mounts, damage points) - and moves to another every few
+  seconds; ion beams sweep slowly across the hull, and missiles fly at their
+  own point. Fighters and corvettes keep to the middle of what they shoot
+  at. Tested in staged battles against the old centre aiming: hit rates for
+  every pairing are within a point or two (e.g. fighters on frigates 91.9%
+  before, 91.0% after; fighters on fighters 20.6% / 21.1%), beam damage
+  the same. Friendly ships (docking, repairs, guarding) still use the centre.
 
 ## 0.30.1 — damage on the monitor, heavier sparks
 - **Playing on the monitor** (no headset) now uses the Hull lighting

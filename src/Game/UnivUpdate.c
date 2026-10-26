@@ -7,6 +7,7 @@
 =============================================================================*/
 
 #include "HullDamage.h"
+#include "AimPoints.h"
 #include "UnivUpdate.h"
 
 #include <math.h>
@@ -3199,6 +3200,7 @@ nobulletmasstransfer:
     else
         fatalHit = ApplyDamageToTarget(target,damagetaken,bullet->soundType,DEATH_Killed_By_Dead_Player,99);
 
+    aimStatHit(bulletowner, target, bullet->bulletType == BULLET_Beam ? 1 : 0, damagetaken);   /* PC VR 0.31 test aid */
     // PC VR 0.29: remember where it struck, for scorch marks on the hull
     if (target->objtype == OBJ_ShipType && collideLineDist > 0.0f && !fatalHit)
     {
@@ -3394,6 +3396,7 @@ void univMissileCollidedWithTarget(SpaceObjRotImpTarg *target,StaticHeader *targ
     else
         fatalHit = ApplyDamageToTarget(target,damagetaken,missile->soundType,DEATH_Killed_By_Dead_Player,99);
 
+    aimStatHit(missileowner, target, 2, damagetaken);                   /* PC VR 0.31 test aid */
     // PC VR 0.29: remember where it struck, for scorch marks on the hull
     if (target->objtype == OBJ_ShipType && !fatalHit)
     {
@@ -7567,6 +7570,7 @@ bool32 univUpdate(real32 phystimeelapsed)
 
     PTEND(1);
 
+    aimTestBattleThink();                   /* PC VR 0.31 test aid: HW_TEST_BATTLE */
     cloudSetFog();      //dust/gas cloud think
     if ((universe.univUpdateCounter % (UNIVERSE_UPDATE_RATE_FACTOR)) == 0) nebSetFog();        //nebula think
 

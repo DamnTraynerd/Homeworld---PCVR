@@ -48,6 +48,8 @@ typedef struct
     hdmark mark[HD_MARKS];
     real32 nextSmoke[HD_MARKS];         /* PC VR 0.30: effect timers (not saved) */
     real32 nextFx[HD_MARKS];
+    real32 burnUntil[HD_MARKS];         /* PC VR 0.31: burning until then */
+    real32 nextBurnRoll[HD_MARKS];
 } hdentry;
 
 /* the 0.29 mark, for reading old .dmg files */
@@ -148,6 +150,38 @@ static real32 hdRand01(void)
     return (real32)(rand() % 10000) / 10000.0f;
 }
 
+/* PC VR 0.31: not every hit leaves a mark. The chance grows with the
+   weapon's punch, the size of the hit against the ship's toughness, and how
+   worn the ship already is; heavy armour on capital ships shrugs more off.
+   P = weapon x size x armour x wear, at most 1. */
+static bool32 hdMarkRoll(Ship *ship, real32 damage, sdword kind)
+{
+    static real32 const weapon[4] = {0.25f, 0.9f, 0.6f, 0.9f};     /* gun, missile/shell, beam, heavy */
+    real32 maxHealth = ship->staticinfo->maxhealth > 1.0f ? ship->staticinfo->maxhealth : 1.0f;
+    real32 s = damage / maxHealth, size, armour, wear, h, p;
+
+    if (getenv("HW_TEST_DAMAGE") != NULL)
+    {
+        return TRUE;                    /* test hits always mark */
+    }
+    size = 0.35f + 15.0f * s;
+    size = size < 0.35f ? 0.35f : size > 1.6f ? 1.6f : size;
+    switch (ship->staticinfo->shipclass)
+    {
+        case CLASS_Mothership: case CLASS_HeavyCruiser: case CLASS_Carrier: case CLASS_Destroyer:
+            armour = 0.6f; break;
+        case CLASS_Frigate:
+            armour = 0.8f; break;
+        default:
+            armour = 1.0f; break;
+    }
+    h = ship->health / maxHealth;
+    h = h < 0.0f ? 0.0f : h > 1.0f ? 1.0f : h;
+    wear = 0.6f + 0.8f * (1.0f - h);
+    p = weapon[kind & 3] * size * armour * wear;
+    return hdRand01() < p;
+}
+
 void hdHit(Ship *ship, vector const *worldHit, vector const *worldDir, real32 damage, sdword kind)
 {
     hdentry **slot, *e;
@@ -220,6 +254,10 @@ void hdHit(Ship *ship, vector const *worldHit, vector const *worldDir, real32 da
             if (m->repaired)
             {
                 /* the patch is torn open: fresh damage here, of this kind */
+                if (!hdMarkRoll(ship, damage, kind))
+                {
+                    return;
+                }
                 i = nearest;
                 goto fresh;
             }
@@ -244,6 +282,10 @@ void hdHit(Ship *ship, vector const *worldHit, vector const *worldDir, real32 da
             m->radius = m->radius > maxR ? maxR : m->radius;
             return;
         }
+    }
+    if (!hdMarkRoll(ship, damage, kind))
+    {
+        return;
     }
     {
         static udword created = 0;
@@ -274,6 +316,8 @@ fresh:
     e->mark[i].surf = -1.0f;
     e->nextSmoke[i] = 0.0f;
     e->nextFx[i] = 0.0f;
+    e->burnUntil[i] = 0.0f;
+    e->nextBurnRoll[i] = 0.0f;
 }
 
 /*-----------------------------------------------------------------------------
@@ -878,6 +922,31 @@ void hdEffectsThink(Ship *ship)
         if (m->repaired || sc <= 0.0f)
         {
             continue;
+        }
+        /* PC VR 0.31: a mark catches fire by chance, rolled every 8 s - more
+           likely the deeper it is and the worse the ship's condition (never
+           above 85% health, certain-ish below 25%); a fire burns 15-45 s */
+        if (now >= e->nextBurnRoll[i])
+        {
+            static real32 const kindChance[4] = {0.0f, 0.5f, 0.35f, 0.8f};
+            real32 h = ship->health * ship->staticinfo->oneOverMaxHealth, t, cond;
+
+            t = (0.85f - h) / 0.6f;
+            t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+            cond = t * t * (3.0f - 2.0f * t);
+            if (getenv("HW_TEST_BURN") != NULL)
+            {
+                cond = 1.0f;
+            }
+            if (now >= e->burnUntil[i] && hdRand01() < kindChance[m->kind & 3] * m->strength * cond)
+            {
+                e->burnUntil[i] = now + 15.0f + 30.0f * hdRand01();
+            }
+            e->nextBurnRoll[i] = now + 8.0f;
+        }
+        if (now >= e->burnUntil[i])
+        {
+            continue;                   /* not burning */
         }
         if (nChosen < cap)
         {
