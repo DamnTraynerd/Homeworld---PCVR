@@ -2,9 +2,17 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.31"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.31.1"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.31.1 — stronger electrical arcs
+- Arcs on beam gouges are brighter, thicker and bluer, reach further, kink
+  more and often fork like lightning. They crackle in bursts of 2-4, flicker
+  while alive, and flash blue-white where they touch down with a few tiny
+  sparks.
+- A beam gouge that isn't burning still shorts out with a single arc every
+  few seconds.
 
 ## 0.31 — damage by chance, varied aim points
 - **Not every hit leaves a mark.** The chance grows with the weapon (guns

@@ -596,7 +596,7 @@ void hdTestInject(struct Ship *ship)
     {
         vecScalarMultiply(hit, back, dist);
         vecAddTo(hit, origin);
-        sdword kind = rand() % 3;
+        sdword kind = getenv("HW_TEST_KIND") != NULL ? atoi(getenv("HW_TEST_KIND")) : rand() % 3;
 
         hdHit(ship, &hit, &back, ship->staticinfo->maxhealth * (getenv("HW_TEST_DAMAGE_BIG") ? 0.3f : 0.01f + (rand() % 100) * 0.0008f), kind);
         if (getenv("HW_TEST_REPAIR") != NULL)
@@ -632,7 +632,8 @@ void hdTestInject(struct Ship *ship)
 #define HDFX_ARCS   96
 
 typedef struct { vector p, v; real32 born, life, fall; } hdspark;
-typedef struct { Ship *ship; real32 pt[10][3]; sdword n; real32 until; } hdarc;
+/* PC VR 0.31.1: an arc is a main bolt plus up to two forks, a flash where it lands */
+typedef struct { Ship *ship; real32 pt[3][10][3]; sdword n[3]; sdword lines; real32 born, until; } hdarc;
 
 static hdspark hdSparks[HDFX_SPARKS];
 static sdword hdSparkCount = 0;
@@ -856,11 +857,27 @@ static void hdSpawnSparks(Ship *ship, real32 const pos[3], real32 const out[3], 
     }
 }
 
+static void hdArcLine(real32 out_pts[10][3], sdword n, real32 const p0[3], real32 const p1[3], real32 const side[3], real32 const out[3], real32 jag)
+{
+    sdword k, c;
+
+    for (k = 0; k < n; k++)
+    {
+        real32 t = (real32)k / (n - 1), j = (k == 0 || k == n - 1) ? 0.0f : jag;
+        real32 js = (hdRand01() - 0.5f) * 2.0f * j, jo = (hdRand01() - 0.5f) * j;
+
+        for (c = 0; c < 3; c++)
+        {
+            out_pts[k][c] = p0[c] + (p1[c] - p0[c]) * t + side[c] * js + out[c] * jo;
+        }
+    }
+}
+
 static void hdSpawnArc(Ship *ship, real32 const pos[3], real32 const out[3], real32 size, real32 spin)
 {
     real32 a1[3], a2[3], p0[3], p1[3], cs = cosf(spin), sn = sinf(spin), along[3], across[3];
     hdarc *arc;
-    sdword k;
+    sdword k, f;
 
     if (hdArcCount >= HDFX_ARCS)
     {
@@ -873,8 +890,8 @@ static void hdSpawnArc(Ship *ship, real32 const pos[3], real32 const out[3], rea
         across[k] = -a1[k] * sn + a2[k] * cs;
     }
     {
-        real32 s0 = (hdRand01() - 0.5f) * 1.6f, s1 = s0 + (hdRand01() - 0.5f) * 1.0f;
-        real32 c0 = (hdRand01() - 0.5f) * 0.25f, c1 = (hdRand01() - 0.5f) * 0.9f;
+        real32 s0 = (hdRand01() - 0.5f) * 1.6f, s1 = s0 + (hdRand01() - 0.5f) * 1.5f;
+        real32 c0 = (hdRand01() - 0.5f) * 0.3f, c1 = (hdRand01() - 0.5f) * 1.3f;
 
         for (k = 0; k < 3; k++)
         {
@@ -884,18 +901,31 @@ static void hdSpawnArc(Ship *ship, real32 const pos[3], real32 const out[3], rea
     }
     arc = &hdArcs[hdArcCount++];
     arc->ship = ship;
-    arc->n = 8;
-    for (k = 0; k < arc->n; k++)
+    arc->n[0] = 10;
+    hdArcLine(arc->pt[0], 10, p0, p1, across, out, size * 0.3f);
+    /* one or two forks off the main bolt, like lightning */
+    arc->lines = 1 + (hdRand01() < 0.7f) + (hdRand01() < 0.35f);
+    for (f = 1; f < arc->lines; f++)
     {
-        real32 t = (real32)k / (arc->n - 1), j = (k == 0 || k == arc->n - 1) ? 0.0f : size * 0.18f;
-        sdword c;
+        sdword from = 2 + rand() % 6;
+        real32 q1[3], len = size * (0.3f + 0.35f * hdRand01()), dir[3], l;
 
-        for (c = 0; c < 3; c++)
+        for (k = 0; k < 3; k++)
         {
-            arc->pt[k][c] = p0[c] + (p1[c] - p0[c]) * t + (hdRand01() - 0.5f) * j * (c == 0 ? across[0] + out[0] : c == 1 ? across[1] + out[1] : across[2] + out[2]) * 2.0f;
+            dir[k] = across[k] * (hdRand01() - 0.5f) * 2.0f + along[k] * (hdRand01() - 0.5f) + out[k] * 0.3f * hdRand01();
         }
+        l = sqrtf(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]) + 1e-6f;
+        for (k = 0; k < 3; k++)
+        {
+            q1[k] = arc->pt[0][from][k] + dir[k] / l * len;
+        }
+        arc->n[f] = 5;
+        hdArcLine(arc->pt[f], 5, arc->pt[0][from], q1, across, out, size * 0.18f);
     }
-    arc->until = universe.totaltimeelapsed + 0.05f + 0.12f * hdRand01();
+    arc->born = universe.totaltimeelapsed;
+    arc->until = arc->born + 0.08f + 0.17f * hdRand01();
+    /* a few tiny sparks where it touches down */
+    hdSpawnSparks(ship, p1, out, size * 0.35f, 2 + rand() % 3);
 }
 
 void hdEffectsThink(Ship *ship)
@@ -946,6 +976,24 @@ void hdEffectsThink(Ship *ship)
         }
         if (now >= e->burnUntil[i])
         {
+            /* PC VR 0.31.1: a beam gouge that isn't burning still shorts out
+               now and then - a single arc every few seconds */
+            if (m->kind == HD_BEAM && now >= e->nextFx[i])
+            {
+                real32 pos[3], out[3];
+
+                if (m->surf < 0.0f)
+                {
+                    hdFindSurface(ship, m);
+                }
+                pos[0] = m->x + m->dx * m->surf; pos[1] = m->y + m->dy * m->surf; pos[2] = m->z + m->dz * m->surf;
+                out[0] = -m->dx; out[1] = -m->dy; out[2] = -m->dz;
+                if (e->nextFx[i] > 0.0f)
+                {
+                    hdSpawnArc(ship, pos, out, m->radius * 2.0f, m->spin);
+                }
+                e->nextFx[i] = now + 2.5f + 4.0f * hdRand01();
+            }
             continue;                   /* not burning */
         }
         if (nChosen < cap)
@@ -988,13 +1036,13 @@ void hdEffectsThink(Ship *ship)
         {
             if (m->kind == HD_BEAM)
             {
-                sdword n = 1 + (hdRand01() < 0.4f);
+                sdword n = 2 + rand() % 3;          /* PC VR 0.31.1: crackling bursts of 2-4 */
 
                 while (n-- > 0)
                 {
-                    hdSpawnArc(ship, pos, out, m->radius * 1.6f, m->spin);
+                    hdSpawnArc(ship, pos, out, m->radius * 2.4f, m->spin);
                 }
-                e->nextFx[i] = now + 0.05f + 0.55f * hdRand01();
+                e->nextFx[i] = now + 0.03f + 0.32f * hdRand01();
             }
             else
             {
@@ -1088,28 +1136,67 @@ void hdfxRender(void)
         for (i = 0; i < hdArcCount; i++)
         {
             hdarc *arc = &hdArcs[i];
-            sdword k;
+            sdword k, f;
 
-            glLineWidth((n == 0 ? 6.0f : 2.0f) * scale);
-            glBegin(GL_LINE_STRIP);
+            /* PC VR 0.31.1: they stutter on and off while alive */
+            if ((((sdword)((now - arc->born) * 60.0f)) + (sdword)i * 7) % 3 == 1)
+            {
+                continue;
+            }
+            for (f = 0; f < arc->lines; f++)
+            {
+                glLineWidth((n == 0 ? (f == 0 ? 10.0f : 7.0f) : (f == 0 ? 3.0f : 2.0f)) * scale);
+                glBegin(GL_LINE_STRIP);
+                if (n == 0)
+                {
+                    glColor4f(0.30f, 0.55f, 1.0f, 1.0f);
+                }
+                else
+                {
+                    glColor4f(0.92f, 0.97f, 1.0f, 1.0f);
+                }
+                for (k = 0; k < arc->n[f]; k++)
+                {
+                    vector w;
+
+                    hdLocalToWorld(arc->ship, arc->pt[f][k], &w);
+                    glVertex3fv((GLfloat *)&w);
+                }
+                glEnd();
+            }
+        }
+    }
+    /* a blue-white flash where each arc lands, for its first moments */
+    glEnable(GL_POINT_SMOOTH);
+    for (n = 0; n < 2; n++)
+    {
+        glPointSize((n == 0 ? 26.0f : 9.0f) * scale);
+        glBegin(GL_POINTS);
+        for (i = 0; i < hdArcCount; i++)
+        {
+            hdarc *arc = &hdArcs[i];
+            real32 age = now - arc->born, fl = 1.0f - age / 0.07f;
+            vector w;
+
+            if (fl <= 0.0f)
+            {
+                continue;
+            }
             if (n == 0)
             {
-                glColor4f(0.25f, 0.42f, 0.75f, 1.0f);
+                glColor4f(0.25f * fl, 0.45f * fl, 0.9f * fl, 1.0f);
             }
             else
             {
-                glColor4f(0.9f, 0.95f, 1.0f, 1.0f);
+                glColor4f(0.9f * fl, 0.95f * fl, 1.0f * fl, 1.0f);
             }
-            for (k = 0; k < arc->n; k++)
-            {
-                vector w;
-
-                hdLocalToWorld(arc->ship, arc->pt[k], &w);
-                glVertex3fv((GLfloat *)&w);
-            }
-            glEnd();
+            hdLocalToWorld(arc->ship, arc->pt[0][arc->n[0] - 1], &w);
+            glVertex3fv((GLfloat *)&w);
         }
+        glEnd();
     }
+    glDisable(GL_POINT_SMOOTH);
+    glPointSize(1.0f);
     glLineWidth(1.0f);
     glDepthMask(depthWrite);
     if (!blendOn)
