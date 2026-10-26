@@ -360,7 +360,10 @@ static void vrwMoveRecompute(sdword hand)
     /* On an object: the order goes to it, so the ghost sits on it. Not while
        drawing a path - a curve that snapped to passing ships would kink. */
     vrw.moveSnapped = FALSE;
-    if (!vrw.pathDrawing && ray->hover != NULL && !(ray->hover->flags & SOF_Dead))
+    /* PC VR 0.32: the move tool never locks onto ships - the destination is
+       always where the beam meets the movement plane. (The laser still
+       snaps for picking.) */
+    if (FALSE && !vrw.pathDrawing && ray->hover != NULL && !(ray->hover->flags & SOF_Dead))
     {
         /* Only when the beam is genuinely on the object - through its
            actual hull, not the aim-assist cone that helps pick small ships.
@@ -1837,6 +1840,23 @@ bool32 vrWorldSetRay(sdword hand, real32 const origin[3], real32 const dir[3], b
         vrwMoveRecompute(hand);
     }
     return ray->hover != NULL && ray->hover != oldHover;
+}
+
+/* PC VR 0.32: the ship a hand's laser is on, or NULL */
+void* vrWorldHandShip(sdword hand)
+{
+    SpaceObjRotImpTarg* obj;
+
+    if (hand < 0 || hand >= VRW_HAND_COUNT || !vrw.ray[hand].valid)
+    {
+        return NULL;
+    }
+    obj = vrw.ray[hand].hover;
+    if (obj == NULL || (obj->flags & SOF_Dead) || obj->objtype != OBJ_ShipType)
+    {
+        return NULL;
+    }
+    return obj;
 }
 
 bool32 vrWorldHandHasTarget(sdword hand)
@@ -4432,6 +4452,7 @@ void vrWorldDrawOverlays(void)
     GLint modelDepthAfter, projectionDepthAfter;
     GLboolean oldFog;
     GLenum entryError, exitError;
+    bool32 overlayChecks;
     color const hoverColor = colRGB(255, 200, 60);
     color const selColor = colRGB(90, 255, 120);
     color const moveColor = colRGB(255, 255, 255);
@@ -4444,10 +4465,26 @@ void vrWorldDrawOverlays(void)
     /* Trust nothing about the state the world render ended in: load the
        per-eye matrices captured during this eye's render explicitly, and
        force the fixed-function state the primitives need. */
-    entryError = glGetError();
+    /* PC VR 0.32: these checks used to run every frame, and an error left by
+       any earlier draw was logged every frame too (tens of thousands of
+       lines). Now only on the debug interval, or always with HW_GL_CHECK. */
+    {
+        static int glCheck = -1;
+
+        if (glCheck < 0)
+        {
+            glCheck = getenv("HW_GL_CHECK") != NULL;
+        }
+        overlayChecks = glCheck || vrw.debugFrame % VRW_DEBUG_INTERVAL == 1;
+    }
+    entryError = overlayChecks ? glGetError() : GL_NO_ERROR;
     glGetIntegerv(GL_MATRIX_MODE, &oldMatrixMode);
-    glGetIntegerv(GL_MODELVIEW_STACK_DEPTH, &modelDepthBefore);
-    glGetIntegerv(GL_PROJECTION_STACK_DEPTH, &projectionDepthBefore);
+    modelDepthBefore = projectionDepthBefore = 0;
+    if (overlayChecks)
+    {
+        glGetIntegerv(GL_MODELVIEW_STACK_DEPTH, &modelDepthBefore);
+        glGetIntegerv(GL_PROJECTION_STACK_DEPTH, &projectionDepthBefore);
+    }
     oldFog = glIsEnabled(GL_FOG);
     oldLighting = rndLightingEnable(FALSE);
     oldTexture = rndTextureEnable(FALSE);
@@ -5568,9 +5605,15 @@ void vrWorldDrawOverlays(void)
     glPopMatrix();
     glMatrixMode((GLenum)oldMatrixMode);
 
-    glGetIntegerv(GL_MODELVIEW_STACK_DEPTH, &modelDepthAfter);
-    glGetIntegerv(GL_PROJECTION_STACK_DEPTH, &projectionDepthAfter);
-    exitError = glGetError();
+    modelDepthAfter = modelDepthBefore;
+    projectionDepthAfter = projectionDepthBefore;
+    exitError = GL_NO_ERROR;
+    if (overlayChecks)
+    {
+        glGetIntegerv(GL_MODELVIEW_STACK_DEPTH, &modelDepthAfter);
+        glGetIntegerv(GL_PROJECTION_STACK_DEPTH, &projectionDepthAfter);
+        exitError = glGetError();
+    }
     if (vrw.debugFrame % VRW_DEBUG_INTERVAL == 1
         || modelDepthBefore != modelDepthAfter
         || projectionDepthBefore != projectionDepthAfter
@@ -5586,3 +5629,49 @@ void vrWorldDrawOverlays(void)
 }
 
 #endif /* HW_ENABLE_VR */
+
+/* PC VR 0.32: zoom so that `target` stays where it is in the room while
+   everything grows or shrinks around it - the left stick's zoom toward what
+   the left laser is on. FALSE when the ship is gone or the view can't zoom. */
+bool32 vrWorldZoomAround(void* target, real32 ratio)
+{
+    Node* node;
+    Ship* ship = NULL;
+    real32 before, applied;
+    vector p, shift;
+
+    if (!vrw.worldValid || vrwCameraLocked() || vrw.sensorsOverlay || target == NULL || ratio <= 0.0f)
+    {
+        return FALSE;
+    }
+    for (node = universe.ShipList.head; node != NULL; node = node->next)
+    {
+        if (listGetStructOfNode(node) == target)
+        {
+            ship = (Ship*)target;
+            break;
+        }
+    }
+    if (ship == NULL || (ship->flags & SOF_Dead))
+    {
+        return FALSE;
+    }
+    p = ship->collInfo.collPosition;
+    before = vrwActualCamera()->distance;
+    cameraZoom(vrwRememberCamera(), ratio, TRUE);
+    cameraZoom(vrwActualCamera(), ratio, TRUE);
+    applied = vrwActualCamera()->distance / before;
+    /* a zoom about the focus point, then the focus slid toward the ship by
+       the same proportion: together, a zoom about the ship */
+    vrwFreeLookStart();
+    shift.x = (p.x - vrw.freeLookat.x) * (1.0f - applied);
+    shift.y = (p.y - vrw.freeLookat.y) * (1.0f - applied);
+    shift.z = (p.z - vrw.freeLookat.z) * (1.0f - applied);
+    vecAddTo(vrw.freeLookat, shift);
+    vecAddTo(vrw.freeTarget, shift);
+    vrwClampToAllies(&vrw.freeLookat);
+    vrwClampToAllies(&vrw.freeTarget);
+    vrwCameraTouched(CAM_USER_MOVED | CAM_USER_ZOOMED);
+    return TRUE;
+}
+

@@ -242,6 +242,36 @@ extern SDL_Window *sdlwindow;
 #include "texreg.h"
 #include "TaskBar.h"
 extern void rndMainViewRenderFunction(Camera *camera);
+/* PC VR 0.32 test aid: HW_GL_CHECK=1 logs where a GL error first appears */
+void vrGlCheckpoint(char const* where)
+{
+    static int on = -1;
+    static char seen[32][48];
+    static int nSeen = 0;
+    GLenum e;
+    int i;
+
+    if (on < 0)
+    {
+        on = getenv("HW_GL_CHECK") != NULL;
+    }
+    if (!on || (e = glGetError()) == GL_NO_ERROR)
+    {
+        return;
+    }
+    for (i = 0; i < nSeen; i++)
+    {
+        if (strcmp(seen[i], where) == 0)
+        {
+            return;
+        }
+    }
+    if (nSeen < 32)
+    {
+        snprintf(seen[nSeen++], 48, "%s", where);
+    }
+    SDL_Log("GLCHECK error 0x%x first seen at %s", (unsigned)e, where);
+}
 extern Camera *mrCamera;
 extern bool32 gameIsRunning;
 
@@ -417,6 +447,8 @@ typedef struct {
     bool32       cardFontTried;
     bool32       cardOverflowLogged;
     real32       worldScale;        /* game units per metre, runtime */
+    bool32       leftStickPushed;   /* PC VR 0.32: left stick zoom-to-ship latch */
+    void*        leftZoomShip;
     real32       scaleBeforeSensors;/* restored when the sensor view closes */
     bool32       prevSensorsOverlay;
     vrmanagerstate managerState;
@@ -453,6 +485,13 @@ typedef struct {
     Uint64       fpsLastCounter;    /* PC VR 0.24: frame-rate readout */
     real32       fpsFrameMs;        /* smoothed frame time */
     real32       fpsTargetHz;       /* the headset's refresh rate */
+    /* PC VR 0.32: a once-a-minute performance line in the log */
+    Uint64       perfStart, perfLastWaitEnd;
+    sdword       perfFrames, perfLate;
+    double       perfSumInterval, perfSumBusy, perfMaxBusy, perfSumGpu, perfMaxGpu;
+    sdword       perfGpuSamples;
+    unsigned int perfQuery[4];
+    sdword       perfQueryNext, perfQueryReady;
     bool32       boxFocus;          /* PC VR 0.18: left-trigger focus box */
     bool32       leftFocusActive;   /* PC VR 0.18: left trigger held */
     unsigned int cardTex, cardFbo;  /* PC VR 0.18: cards draw off-screen */
@@ -553,6 +592,135 @@ typedef struct {
 } vrstate;
 
 static vrstate vr;
+
+/*-----------------------------------------------------------------------------
+    PC VR 0.32: performance log. Once a minute: frames, how many missed the
+    headset's deadline, the time the game spent working on each frame (the
+    frame interval less the time it sat waiting for the headset), and how
+    long the graphics card took to draw both eyes (timer queries, read back
+    a few frames late so they never stall).
+----------------------------------------------------------------------------*/
+typedef void (APIENTRY *vrGenQueries_t)(int n, unsigned int* ids);
+typedef void (APIENTRY *vrBeginQuery_t)(unsigned int target, unsigned int id);
+typedef void (APIENTRY *vrEndQuery_t)(unsigned int target);
+typedef void (APIENTRY *vrGetQueryObjectiv_t)(unsigned int id, unsigned int pname, int* v);
+typedef void (APIENTRY *vrGetQueryObjectui64v_t)(unsigned int id, unsigned int pname, unsigned long long* v);
+static struct
+{
+    int tried, ok;
+    vrGenQueries_t gen;
+    vrBeginQuery_t begin;
+    vrEndQuery_t end;
+    vrGetQueryObjectiv_t getiv;
+    vrGetQueryObjectui64v_t getui64;
+} vrPerfGl;
+#define VR_GL_TIME_ELAPSED 0x88BF
+#define VR_GL_QUERY_RESULT 0x8866
+#define VR_GL_QUERY_RESULT_AVAILABLE 0x8867
+
+static bool32 vrPerfGlInit(void)
+{
+    if (!vrPerfGl.tried)
+    {
+        vrPerfGl.tried = 1;
+        vrPerfGl.gen = (vrGenQueries_t)SDL_GL_GetProcAddress("glGenQueries");
+        vrPerfGl.begin = (vrBeginQuery_t)SDL_GL_GetProcAddress("glBeginQuery");
+        vrPerfGl.end = (vrEndQuery_t)SDL_GL_GetProcAddress("glEndQuery");
+        vrPerfGl.getiv = (vrGetQueryObjectiv_t)SDL_GL_GetProcAddress("glGetQueryObjectiv");
+        vrPerfGl.getui64 = (vrGetQueryObjectui64v_t)SDL_GL_GetProcAddress("glGetQueryObjectui64v");
+        vrPerfGl.ok = vrPerfGl.gen && vrPerfGl.begin && vrPerfGl.end && vrPerfGl.getiv && vrPerfGl.getui64;
+        if (vrPerfGl.ok)
+        {
+            vrPerfGl.gen(4, vr.perfQuery);
+        }
+    }
+    return vrPerfGl.ok;
+}
+
+static void vrPerfGpuBegin(void)
+{
+    if (!vrPerfGlInit())
+    {
+        return;
+    }
+    /* collect the oldest query first, if the card has finished it */
+    if (vr.perfQueryReady >= 4)
+    {
+        unsigned int q = vr.perfQuery[vr.perfQueryNext];
+        int available = 0;
+
+        vrPerfGl.getiv(q, VR_GL_QUERY_RESULT_AVAILABLE, &available);
+        if (available)
+        {
+            unsigned long long ns = 0;
+            double ms;
+
+            vrPerfGl.getui64(q, VR_GL_QUERY_RESULT, &ns);
+            ms = (double)ns / 1.0e6;
+            vr.perfSumGpu += ms;
+            vr.perfMaxGpu = ms > vr.perfMaxGpu ? ms : vr.perfMaxGpu;
+            vr.perfGpuSamples++;
+        }
+    }
+    vrPerfGl.begin(VR_GL_TIME_ELAPSED, vr.perfQuery[vr.perfQueryNext]);
+}
+
+static void vrPerfGpuEnd(void)
+{
+    if (!vrPerfGl.ok)
+    {
+        return;
+    }
+    vrPerfGl.end(VR_GL_TIME_ELAPSED);
+    vr.perfQueryNext = (vr.perfQueryNext + 1) & 3;
+    if (vr.perfQueryReady < 4)
+    {
+        vr.perfQueryReady++;
+    }
+}
+
+static void vrPerfFrame(Uint64 waitStart, Uint64 waitEnd, XrDuration period)
+{
+    double freq = (double)SDL_GetPerformanceFrequency();
+    double periodMs = period > 0 ? (double)period / 1.0e6 : 11.1;
+
+    if (vr.perfLastWaitEnd != 0)
+    {
+        double interval = (double)(waitEnd - vr.perfLastWaitEnd) * 1000.0 / freq;
+        double waited = (double)(waitEnd - waitStart) * 1000.0 / freq;
+        double busy = interval - waited;
+
+        vr.perfFrames++;
+        vr.perfSumInterval += interval;
+        vr.perfSumBusy += busy;
+        vr.perfMaxBusy = busy > vr.perfMaxBusy ? busy : vr.perfMaxBusy;
+        if (interval > periodMs * 1.5)
+        {
+            vr.perfLate++;
+        }
+    }
+    else
+    {
+        vr.perfStart = waitEnd;
+    }
+    vr.perfLastWaitEnd = waitEnd;
+    if ((double)(waitEnd - vr.perfStart) / freq >= 60.0 && vr.perfFrames > 0)
+    {
+        SDL_Log("PERF last %.0f s: %d frames (headset %.1f Hz), %d late (%.1f%%), "
+                "frame interval avg %.1f ms, game busy avg %.1f ms max %.1f ms, "
+                "GPU both eyes avg %.1f ms max %.1f ms",
+                (double)(waitEnd - vr.perfStart) / freq, (int)vr.perfFrames, 1000.0 / periodMs,
+                (int)vr.perfLate, 100.0 * vr.perfLate / vr.perfFrames,
+                vr.perfSumInterval / vr.perfFrames, vr.perfSumBusy / vr.perfFrames, vr.perfMaxBusy,
+                vr.perfGpuSamples > 0 ? vr.perfSumGpu / vr.perfGpuSamples : 0.0, vr.perfMaxGpu);
+        vr.perfStart = waitEnd;
+        vr.perfFrames = vr.perfLate = 0;
+        vr.perfSumInterval = vr.perfSumBusy = vr.perfMaxBusy = 0.0;
+        vr.perfSumGpu = vr.perfMaxGpu = 0.0;
+        vr.perfGpuSamples = 0;
+    }
+}
+
 
 static void vrLogResult(char const* what, XrResult result)
 {
@@ -3294,7 +3462,7 @@ static void vrCardDrawControls(vrcard const* card, sdword top)
         {"  stick up/down",      "higher / lower"},
         {"B",                    "cancel / back / skip cutscene"},
         {"Stick left/right",     "turn"},
-        {"Stick up/down",        "zoom (out: sensors)"},
+        {"Stick up/down",        "zoom"},
         {"Click stick",          "follow the selection (orbit)"},
         {vr.pauseOnDpad ? "Y" : "", vr.pauseOnDpad ? "sensor view" : NULL},
         {"",                     NULL},
@@ -3302,6 +3470,7 @@ static void vrCardDrawControls(vrcard const* card, sdword top)
         {"Trigger",              "follow what it points at"},
         {"Hold trigger, drag",   "focus on a box (yellow)"},
         {"Stick",                "glide across the map"},
+        {"  laser on a ship",    "stick up/down zooms to it"},
         {"Click stick", vr.pauseOnDpad ? "focus on selection" : "pause (hold: focus)"},
         {vr.pauseOnDpad ? "D-pad up" : "", vr.pauseOnDpad ? "pause / resume" : NULL},
         {vr.pauseOnDpad ? "D-pad down" : "", vr.pauseOnDpad ? "special ability" : NULL},
@@ -4609,7 +4778,7 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
     }
     else
     {
-        vrKeysLabel(lx, 150, "Stk", "glide across the map");
+        vrKeysLabel(lx, 150, "Stk", "glide (on a ship: zoom to it)");
         vrKeysLabel(lx, 150 + lh + 4, "", frame ? "click: focus on selection"
                                                 : "click: pause (hold: focus)");
     }
@@ -5052,7 +5221,7 @@ static bool32 vrHandAimLocal(uword hand, XrTime time, real32 pos[3], real32 dir[
    head when the button goes down, and each beam is turned into a direction
    from the eye by where it crosses a plane a metre ahead in that frame. */
 #define VR_BOX_DRAG_TAN 0.03f    /* PC VR 0.18: drag this far to open a box */   /* PC VR 0.14: a quarter second */
-#define VR_BOX_PLANE   1.0f
+#define VR_BOX_PLANE   0.65f   /* PC VR 0.32: was 1 m - easier to draw closer */
 
 static void vrBoxFrameCapture(void)
 {
@@ -5713,8 +5882,44 @@ static void vrUpdateInput(XrTime time)
                 {
                     yawFromView = vrHeadYaw(head) - vr.viewYaw;
                 }
-                vrWorldGlide(gy * vrSettingGlideScale(), gx * vrSettingGlideScale(),
-                             yawFromView, deltaSeconds);
+                /* PC VR 0.32: if the left laser is on a ship as the stick
+                   starts moving, up/down zooms around that ship instead of
+                   gliding - decided at the start of the push, so a glide
+                   across a battle never flips into a zoom */
+                if (mag > 0.15f && !vr.leftStickPushed)
+                {
+                    vr.leftStickPushed = TRUE;
+                    vr.leftZoomShip = vrWorldHandShip(VR_HAND_LEFT);
+                    if (vr.leftZoomShip != NULL)
+                    {
+                        vrHapticPulse(VR_HAND_LEFT, 0.25f, 20000000);
+                        SDL_Log("VR: left stick zooms toward the ship under the left laser");
+                    }
+                }
+                else if (mag <= 0.12f)
+                {
+                    vr.leftStickPushed = FALSE;
+                    vr.leftZoomShip = NULL;
+                }
+                if (vr.leftZoomShip != NULL)
+                {
+                    vrWorldGlideStop();
+                    if (ly > 0.2f || ly < -0.2f)
+                    {
+                        real32 amount = (ly > 0.0f ? ly - 0.2f : ly + 0.2f) / 0.8f;
+
+                        if (!vrWorldZoomAround(vr.leftZoomShip,
+                                               expf(-amount * vrSettingZoomRate() * deltaSeconds)))
+                        {
+                            vr.leftZoomShip = NULL;         //gone: the rest of the push does nothing
+                        }
+                    }
+                }
+                else if (!vr.leftStickPushed || vr.leftZoomShip == NULL)
+                {
+                    vrWorldGlide(gy * vrSettingGlideScale(), gx * vrSettingGlideScale(),
+                                 yawFromView, deltaSeconds);
+                }
             }
         }
 
@@ -5756,6 +5961,9 @@ static void vrUpdateInput(XrTime time)
 
                     atLimit = ry < 0.0f && residual > 1.0001f;
                 }
+                /* PC VR 0.32: zooming no longer opens or closes the sensor
+                   view - that is the Y button's job alone */
+                atLimit = FALSE;
                 if (atLimit && !vr.zoomLatched)
                 {
                     vr.zoomAtLimit += deltaSeconds;
@@ -8441,13 +8649,16 @@ static bool32 vrRenderEyes(XrTime displayTime)
         glClearColor((real32)colRed(universe.backgroundColor) / 255.0f,
                      (real32)colGreen(universe.backgroundColor) / 255.0f,
                      (real32)colBlue(universe.backgroundColor) / 255.0f, 1.0f);
+        vrGlCheckpoint("before eye clear");
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        vrGlCheckpoint("eye clear");
 
         vr.eyeActive = TRUE;
 #ifndef HW_VR_GL4ES
         vrLitEyeBegin();
 #endif
         rndMainViewRenderFunction(mrCamera);
+        vrGlCheckpoint("main view");
 #ifndef HW_VR_GL4ES
         /* PC VR 0.25: glow around the bright parts of the battle - before
            the pointers, rings and hands, which should stay crisp */
@@ -8471,6 +8682,7 @@ static bool32 vrRenderEyes(XrTime displayTime)
             }
         }
 #endif
+        vrGlCheckpoint("bloom");
         vrWorldDrawOverlays();                              //rays, rings, move disc
         vr.eyePose[eye] = views[eye].pose;
         vrDrawRoomOverlays(eye);                            //hands, floor, table rim
@@ -8877,9 +9089,15 @@ static void vrFrameInner(void)
     waitInfo.type = XR_TYPE_FRAME_WAIT_INFO;
     memset(&frameState, 0, sizeof(frameState));
     frameState.type = XR_TYPE_FRAME_STATE;
-    if (XR_FAILED(xrWaitFrame(vr.session, &waitInfo, &frameState)))
     {
-        return;
+        Uint64 waitStart = SDL_GetPerformanceCounter();
+        XrResult waited = xrWaitFrame(vr.session, &waitInfo, &frameState);
+
+        if (XR_FAILED(waited))
+        {
+            return;
+        }
+        vrPerfFrame(waitStart, SDL_GetPerformanceCounter(), frameState.predictedDisplayPeriod);
     }
     /* PC VR 0.24: frame timing for the optional readout */
     {
@@ -9000,11 +9218,18 @@ static void vrFrameInner(void)
                 testEyeEvery = (vrTest.active && every != NULL) ? atoi(every) : 1;
                 testEyeEvery = testEyeEvery < 1 ? 1 : testEyeEvery;
             }
-            if (!vrCinemaActive()
-                && (testEyeEvery == 1 || vr.frameCount % (udword)testEyeEvery == 0)
-                && vrRenderEyes(frameState.predictedDisplayTime))
             {
-                layers[layerCount++] = (XrCompositionLayerBaseHeader const*)&vr.projLayer;
+                bool32 eyesDrawn;
+
+                vrPerfGpuBegin();
+                eyesDrawn = !vrCinemaActive()
+                    && (testEyeEvery == 1 || vr.frameCount % (udword)testEyeEvery == 0)
+                    && vrRenderEyes(frameState.predictedDisplayTime);
+                vrPerfGpuEnd();
+                if (eyesDrawn)
+                {
+                    layers[layerCount++] = (XrCompositionLayerBaseHeader const*)&vr.projLayer;
+                }
             }
 
             /* While a manager is open the quad IS the manager screen, so it

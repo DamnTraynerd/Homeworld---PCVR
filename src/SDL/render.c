@@ -3362,7 +3362,9 @@ renderDefault:
         objnode = objnode->next;
     }
 #if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+    vrGlCheckpoint("render list");
     hdfxRender();                       /* PC VR 0.30: sparks and arcs at battle damage */
+    vrGlCheckpoint("sparks and arcs");
 #endif
 
     //

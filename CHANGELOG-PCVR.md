@@ -2,9 +2,35 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.31.1"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.32"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.32 — performance, flicker, controls
+- **Performance.** A GL error raised every frame by animated mesh effects
+  (a shading change inside a triangle batch) is fixed, and with it tens of
+  thousands of error lines a session in the log. The hull decal shader now
+  works out each mark's projection once per ship rather than per pixel,
+  skips marks a pixel isn't under, and takes at most the 24 nearest marks
+  per hull part. Smoke from battle damage has a fleet-wide budget (about 8
+  puffs a second), overlay error checks run only when debugging, and test
+  switches are read once.
+- **Performance line in the log.** Once a minute: frames, how many missed
+  the headset's deadline, how long the game worked on each frame and how
+  long the graphics card took to draw both eyes. Lines start with "PERF".
+- **No more flicker from far-off ships.** Arcs, flashes and sparks scale
+  with the ship's size on screen, fade in as it gets closer and are left
+  off small, distant ships altogether.
+- **Drag boxes are closer:** the select, attack, guard and focus boxes are
+  drawn 0.65 m away instead of 1 m.
+- **The A move tool never locks onto ships.** The ghost follows the laser
+  freely; the trigger laser still snaps to small ships.
+- **Zooming no longer switches views.** Zooming out doesn't open the sensor
+  view and zooming in doesn't leave it; only Y does.
+- **Zoom toward a ship with the left stick.** Point the left laser at a ship
+  and push the left stick: up/down zooms in and out around that ship (a
+  short buzz confirms it). Not on a ship, the stick glides as before. Which
+  one happens is decided when you start each push.
 
 ## 0.31.1 — stronger electrical arcs
 - Arcs on beam gouges are brighter, thicker and bluer, reach further, kink

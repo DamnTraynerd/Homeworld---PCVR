@@ -63,6 +63,8 @@ bool32 vrWorldListener(void* pos, void* fwd, void* right);   /* vector* each, or
 
 /* TRUE when the given hand's ray currently points at a targetable object */
 bool32 vrWorldHandHasTarget(sdword hand);
+void* vrWorldHandShip(sdword hand);                      /* PC VR 0.32 */
+bool32 vrWorldZoomAround(void* target, real32 ratio);    /* PC VR 0.32 */
 bool32 vrWorldHandHasSelectable(sdword hand);
 
 /* Distance to the current world hit in metres, or -1 when there is none.

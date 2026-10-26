@@ -154,13 +154,26 @@ static real32 hdRand01(void)
    weapon's punch, the size of the hit against the ship's toughness, and how
    worn the ship already is; heavy armour on capital ships shrugs more off.
    P = weapon x size x armour x wear, at most 1. */
+/* PC VR 0.32: test switches read once (getenv walks the whole environment) */
+static bool32 hdEnv(sdword which)
+{
+    static sdword cached[2] = {-1, -1};
+    static char const *const names[2] = {"HW_TEST_DAMAGE", "HW_TEST_BURN"};
+
+    if (cached[which] < 0)
+    {
+        cached[which] = getenv(names[which]) != NULL ? 1 : 0;
+    }
+    return cached[which];
+}
+
 static bool32 hdMarkRoll(Ship *ship, real32 damage, sdword kind)
 {
     static real32 const weapon[4] = {0.25f, 0.9f, 0.6f, 0.9f};     /* gun, missile/shell, beam, heavy */
     real32 maxHealth = ship->staticinfo->maxhealth > 1.0f ? ship->staticinfo->maxhealth : 1.0f;
     real32 s = damage / maxHealth, size, armour, wear, h, p;
 
-    if (getenv("HW_TEST_DAMAGE") != NULL)
+    if (hdEnv(0))
     {
         return TRUE;                    /* test hits always mark */
     }
@@ -337,7 +350,7 @@ void hdRepairUpdate(Ship *ship)
         return;
     }
     e = *slot;
-    if (getenv("HW_TEST_DAMAGE") != NULL)       /* test hits do no real damage: leave them be */
+    if (hdEnv(0))       /* test hits do no real damage: leave them be */
     {
         return;
     }
@@ -631,9 +644,9 @@ void hdTestInject(struct Ship *ship)
 #define HDFX_SPARKS 1500
 #define HDFX_ARCS   96
 
-typedef struct { vector p, v; real32 born, life, fall; } hdspark;
+typedef struct { vector p, v; real32 born, life, fall, size; } hdspark;
 /* PC VR 0.31.1: an arc is a main bolt plus up to two forks, a flash where it lands */
-typedef struct { Ship *ship; real32 pt[3][10][3]; sdword n[3]; sdword lines; real32 born, until; } hdarc;
+typedef struct { Ship *ship; real32 pt[3][10][3]; sdword n[3]; sdword lines; real32 born, until, size; } hdarc;
 
 static hdspark hdSparks[HDFX_SPARKS];
 static sdword hdSparkCount = 0;
@@ -812,6 +825,25 @@ static void hdSpawnSmoke(Ship *ship, real32 const pos[3], real32 const out[3], r
     {
         return;
     }
+    /* PC VR 0.32: a fleet-wide budget of about 8 smoke puffs a second (bursts
+       of 12), so a big battle full of burning ships can't flood the frame
+       with smoke particles. Each puff lasts seconds, so there's no visible gap. */
+    {
+        static real32 tokens = 12.0f, last = -1.0f;
+        real32 now = universe.totaltimeelapsed;
+
+        if (last >= 0.0f && now > last)
+        {
+            tokens += (now - last) * 8.0f;
+            tokens = tokens > 12.0f ? 12.0f : tokens;
+        }
+        last = now;
+        if (tokens < 1.0f)
+        {
+            return;
+        }
+        tokens -= 1.0f;
+    }
     dmgCoordSysFromVector(&local, &axis);
     matMultiplyMatByMat(&cs, &ship->rotinfo.coordsys, &local);
     hdLocalToWorld(ship, pos, &world);
@@ -854,6 +886,7 @@ static void hdSpawnSparks(Ship *ship, real32 const pos[3], real32 const out[3], 
         s->born = universe.totaltimeelapsed;
         s->life = 0.9f + 1.1f * hdRand01();
         s->fall = size * (2.2f + 1.6f * hdRand01());          /* they arc down as they cool */
+        s->size = size;
     }
 }
 
@@ -923,6 +956,7 @@ static void hdSpawnArc(Ship *ship, real32 const pos[3], real32 const out[3], rea
         hdArcLine(arc->pt[f], 5, arc->pt[0][from], q1, across, out, size * 0.18f);
     }
     arc->born = universe.totaltimeelapsed;
+    arc->size = size;
     arc->until = arc->born + 0.08f + 0.17f * hdRand01();
     /* a few tiny sparks where it touches down */
     hdSpawnSparks(ship, p1, out, size * 0.35f, 2 + rand() % 3);
@@ -933,7 +967,7 @@ void hdEffectsThink(Ship *ship)
     hdentry **slot;
     hdentry *e;
     sdword cap, chosen[8], nChosen = 0, i, k;
-    real32 score[8], now = universe.totaltimeelapsed;
+    real32 score[8], now = universe.totaltimeelapsed, angular;
 
     if (!vrBattleDamageShown() || ship->currentLOD > 2 || (slot = hdFind(ship, FALSE)) == NULL)
     {
@@ -942,6 +976,13 @@ void hdEffectsThink(Ship *ship)
     e = *slot;
     hdRepairUpdate(ship);
     cap = hdEmitterCap(ship);
+    /* PC VR 0.32: how big the ship looks (its radius over its distance from
+       the view) - tiny ones get no sparks or arcs, and smoke less often */
+    {
+        real32 d2 = ship->cameraDistanceSquared > 1.0f ? ship->cameraDistanceSquared : 1.0f;
+
+        angular = ship->staticinfo->staticheader.staticCollInfo.approxcollspheresize / sqrtf(d2);
+    }
     /* the worst few unrepaired marks: heavy damage, then missile holes, then beam gouges */
     for (i = 0; i < e->count; i++)
     {
@@ -964,7 +1005,7 @@ void hdEffectsThink(Ship *ship)
             t = (0.85f - h) / 0.6f;
             t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
             cond = t * t * (3.0f - 2.0f * t);
-            if (getenv("HW_TEST_BURN") != NULL)
+            if (hdEnv(1))
             {
                 cond = 1.0f;
             }
@@ -978,7 +1019,7 @@ void hdEffectsThink(Ship *ship)
         {
             /* PC VR 0.31.1: a beam gouge that isn't burning still shorts out
                now and then - a single arc every few seconds */
-            if (m->kind == HD_BEAM && now >= e->nextFx[i])
+            if (m->kind == HD_BEAM && now >= e->nextFx[i] && angular >= 0.012f)
             {
                 real32 pos[3], out[3];
 
@@ -1030,7 +1071,12 @@ void hdEffectsThink(Ship *ship)
         if (now >= e->nextSmoke[i])
         {
             hdSpawnSmoke(ship, pos, out, m->radius * (m->kind == HD_HEAVY ? 4.5f : 3.4f));
-            e->nextSmoke[i] = now + (m->kind == HD_HEAVY ? 0.9f : m->kind == HD_MISSILE ? 1.6f : 2.6f) * (0.8f + 0.5f * hdRand01());
+            e->nextSmoke[i] = now + (m->kind == HD_HEAVY ? 0.9f : m->kind == HD_MISSILE ? 1.6f : 2.6f) * (0.8f + 0.5f * hdRand01())
+                                * (angular < 0.02f ? 3.0f : 1.0f);
+        }
+        if (angular < 0.012f)
+        {
+            continue;                   /* too small to see sparks or arcs */
         }
         if (now >= e->nextFx[i])
         {
@@ -1055,6 +1101,26 @@ void hdEffectsThink(Ship *ship)
             hdSpawnSparks(ship, pos, out, m->radius * 0.8f, 1);       /* the odd stray spark */
         }
     }
+}
+
+/* PC VR 0.32: how many pixels a game unit covers at a world point, for the
+   view being drawn - sparks, arcs and flashes are sized from it, so a ship
+   far away no longer lights up with a blob bigger than itself */
+static real32 hdfxMv[16], hdfxPpu;
+
+static real32 hdfxPixelsPerUnit(vector const *w)
+{
+    real32 z = hdfxMv[2] * w->x + hdfxMv[6] * w->y + hdfxMv[10] * w->z + hdfxMv[14];
+
+    return z < -1.0f ? hdfxPpu / -z : hdfxPpu;
+}
+
+/* 0 below `lo` pixels across, 1 above `lo + span` */
+static real32 hdfxFade(real32 px, real32 lo, real32 span)
+{
+    real32 f = (px - lo) / span;
+
+    return f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
 }
 
 void hdfxRender(void)
@@ -1103,6 +1169,15 @@ void hdfxRender(void)
     {
         return;
     }
+    {
+        real32 proj[16];
+        GLint vp[4];
+
+        glGetFloatv(GL_MODELVIEW_MATRIX, hdfxMv);
+        glGetFloatv(GL_PROJECTION_MATRIX, proj);
+        glGetIntegerv(GL_VIEWPORT, vp);
+        hdfxPpu = proj[5] * (real32)vp[3] * 0.5f;
+    }
     wasTex = rndTextureEnable(FALSE);
     wasLit = rndLightingEnable(FALSE);
     wasAdditive = rndAdditiveBlends(TRUE);
@@ -1124,7 +1199,11 @@ void hdfxRender(void)
             if (life < 0.3f)      { r = 1.0f; g = 0.98f; b = 0.85f - life; }
             else if (life < 0.65f){ r = 1.0f; g = 0.85f - (life - 0.3f) * 1.4f; b = 0.25f; }
             else                  { r = 1.0f - (life - 0.65f) * 1.8f; g = 0.3f - (life - 0.65f) * 0.6f; b = 0.08f; }
-            a = n == 0 ? 0.28f : 1.0f;
+            a = (n == 0 ? 0.28f : 1.0f) * hdfxFade(s->size * hdfxPixelsPerUnit(&s->p), 10.0f, 30.0f);
+            if (a <= 0.0f)
+            {
+                continue;
+            }
             vecScalarMultiply(tail, s->v, -0.07f);
             vecAddTo(tail, s->p);
             glColor4f(r * a, g * a, b * a, 1.0f);
@@ -1138,22 +1217,37 @@ void hdfxRender(void)
             hdarc *arc = &hdArcs[i];
             sdword k, f;
 
+            vector mid;
+            real32 px, fade, core;
+
             /* PC VR 0.31.1: they stutter on and off while alive */
             if ((((sdword)((now - arc->born) * 60.0f)) + (sdword)i * 7) % 3 == 1)
             {
                 continue;
             }
+            /* PC VR 0.32: sized to the arc on screen; gone on distant ships */
+            hdLocalToWorld(arc->ship, arc->pt[0][arc->n[0] / 2], &mid);
+            px = arc->size * hdfxPixelsPerUnit(&mid);
+            fade = hdfxFade(px, 25.0f, 50.0f);
+            if (fade <= 0.0f)
+            {
+                continue;
+            }
+            core = px * 0.03f;
+            core = core < 1.0f ? 1.0f : core > 3.0f * scale ? 3.0f * scale : core;
             for (f = 0; f < arc->lines; f++)
             {
-                glLineWidth((n == 0 ? (f == 0 ? 10.0f : 7.0f) : (f == 0 ? 3.0f : 2.0f)) * scale);
+                real32 w = (n == 0 ? core * 3.3f : core) * (f == 0 ? 1.0f : 0.7f);
+
+                glLineWidth(w < 1.0f ? 1.0f : w);
                 glBegin(GL_LINE_STRIP);
                 if (n == 0)
                 {
-                    glColor4f(0.30f, 0.55f, 1.0f, 1.0f);
+                    glColor4f(0.30f * fade, 0.55f * fade, 1.0f * fade, 1.0f);
                 }
                 else
                 {
-                    glColor4f(0.92f, 0.97f, 1.0f, 1.0f);
+                    glColor4f(0.92f * fade, 0.97f * fade, 1.0f * fade, 1.0f);
                 }
                 for (k = 0; k < arc->n[f]; k++)
                 {
@@ -1170,18 +1264,31 @@ void hdfxRender(void)
     glEnable(GL_POINT_SMOOTH);
     for (n = 0; n < 2; n++)
     {
-        glPointSize((n == 0 ? 26.0f : 9.0f) * scale);
-        glBegin(GL_POINTS);
         for (i = 0; i < hdArcCount; i++)
         {
             hdarc *arc = &hdArcs[i];
-            real32 age = now - arc->born, fl = 1.0f - age / 0.07f;
+            real32 age = now - arc->born, fl = 1.0f - age / 0.07f, px, ps;
             vector w;
 
             if (fl <= 0.0f)
             {
                 continue;
             }
+            hdLocalToWorld(arc->ship, arc->pt[0][arc->n[0] - 1], &w);
+            px = arc->size * hdfxPixelsPerUnit(&w);
+            fl *= hdfxFade(px, 25.0f, 50.0f);
+            if (fl <= 0.0f)
+            {
+                continue;
+            }
+            ps = px * (n == 0 ? 0.25f : 0.09f);
+            ps = ps > (n == 0 ? 26.0f : 9.0f) * scale ? (n == 0 ? 26.0f : 9.0f) * scale : ps;
+            if (ps < 1.0f)
+            {
+                continue;
+            }
+            glPointSize(ps);
+            glBegin(GL_POINTS);
             if (n == 0)
             {
                 glColor4f(0.25f * fl, 0.45f * fl, 0.9f * fl, 1.0f);
@@ -1190,10 +1297,9 @@ void hdfxRender(void)
             {
                 glColor4f(0.9f * fl, 0.95f * fl, 1.0f * fl, 1.0f);
             }
-            hdLocalToWorld(arc->ship, arc->pt[0][arc->n[0] - 1], &w);
             glVertex3fv((GLfloat *)&w);
+            glEnd();
         }
-        glEnd();
     }
     glDisable(GL_POINT_SMOOTH);
     glPointSize(1.0f);

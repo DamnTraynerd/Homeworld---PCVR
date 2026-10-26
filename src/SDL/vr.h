@@ -76,6 +76,7 @@ bool32 vrLitOutlineBegin(real32 partRadius);   /* PC VR 0.28: cel ink lines; 0.2
 void vrLitShipSize(real32 radius);          /* PC VR 0.29: ship about to be drawn, or 0 */
 void vrLitShipDamage(void *ship);           /* PC VR 0.29: its scorch marks (a Ship*) */
 bool32 vrBattleDamageShown(void);           /* PC VR 0.30: Display -> Battle damage On */
+void vrGlCheckpoint(char const* where);     /* PC VR 0.32 test aid (HW_GL_CHECK=1) */
 void vrLitOutlineEnd(void);
 real32 vrCelOutlineWidth(void);
 void vrLitShipMatrix(real32 const* world);

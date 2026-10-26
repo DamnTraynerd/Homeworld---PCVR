@@ -2697,7 +2697,9 @@ void meshMorphedObjectRender(
                 if (mode != GL_FLAT)
                 {
                     mode = GL_FLAT;
+                    glEnd();            /* PC VR 0.32: shade model is illegal inside glBegin */
                     glShadeModel(mode);
+                    glBegin(GL_TRIANGLES);
                 }
 
                 meshLerpNormal(&normal, &normalList1[polygon->iFaceNormal], &normalList2[polygon->iFaceNormal], frac);
@@ -2719,7 +2721,9 @@ void meshMorphedObjectRender(
                 if (mode != GL_FLAT)
                 {
                     mode = GL_FLAT;
+                    glEnd();            /* PC VR 0.32: shade model is illegal inside glBegin */
                     glShadeModel(mode);
+                    glBegin(GL_TRIANGLES);
                 }
 
                 meshLerpNormal(&normal, &normalList1[polygon->iFaceNormal], &normalList2[polygon->iFaceNormal], frac);
@@ -2745,7 +2749,9 @@ void meshMorphedObjectRender(
                 if (mode != GL_SMOOTH)
                 {
                     mode = GL_SMOOTH;
+                    glEnd();            /* PC VR 0.32: shade model is illegal inside glBegin */
                     glShadeModel(mode);
+                    glBegin(GL_TRIANGLES);
                 }
 
                 meshLerpNormal(&normal, &normalList1[vertexList1[polygon->iV0].iVertexNormal],
@@ -2776,7 +2782,9 @@ void meshMorphedObjectRender(
                 if (mode != GL_SMOOTH)
                 {
                     mode = GL_SMOOTH;
+                    glEnd();            /* PC VR 0.32: shade model is illegal inside glBegin */
                     glShadeModel(mode);
+                    glBegin(GL_TRIANGLES);
                 }
 
                 dbgAssertOrIgnore(vertexList1[polygon->iV0].iVertexNormal != UWORD_Max);
