@@ -137,8 +137,8 @@ sdword hdCap(Ship *ship)
         case CLASS_Carrier:
         case CLASS_Destroyer:   return 64;
         case CLASS_Frigate:     return 32;
-        case CLASS_Corvette:    return 16;
-        case CLASS_Fighter:     return 8;
+        case CLASS_Corvette:    return 4;       /* PC VR 0.32.1: was 16 */
+        case CLASS_Fighter:     return 4;       /* PC VR 0.32.1: was 8 */
         default:                return 16;
     }
 }
@@ -789,8 +789,8 @@ static sdword hdEmitterCap(Ship *ship)
         case CLASS_Carrier:
         case CLASS_Destroyer:   return 6;
         case CLASS_Frigate:     return 3;
-        case CLASS_Corvette:    return 2;
-        case CLASS_Fighter:     return 1;
+        case CLASS_Corvette:    return 2;       /* PC VR 0.32.1: fire only, near death */
+        case CLASS_Fighter:     return 0;       /* PC VR 0.32.1: marks only */
         default:                return 2;
     }
 }
@@ -968,6 +968,7 @@ void hdEffectsThink(Ship *ship)
     hdentry *e;
     sdword cap, chosen[8], nChosen = 0, i, k;
     real32 score[8], now = universe.totaltimeelapsed, angular;
+    bool32 small;
 
     if (!vrBattleDamageShown() || ship->currentLOD > 2 || (slot = hdFind(ship, FALSE)) == NULL)
     {
@@ -976,6 +977,18 @@ void hdEffectsThink(Ship *ship)
     e = *slot;
     hdRepairUpdate(ship);
     cap = hdEmitterCap(ship);
+    /* PC VR 0.32.1: fighters and corvettes keep at most 4 marks (older saves
+       may hold more) and never spark or arc; fighters never burn either, and
+       corvettes only when near death (20% health or less) */
+    small = ship->staticinfo->shipclass == CLASS_Fighter || ship->staticinfo->shipclass == CLASS_Corvette;
+    if (e->count > hdCap(ship))
+    {
+        e->count = hdCap(ship);
+    }
+    if (cap <= 0)
+    {
+        return;
+    }
     /* PC VR 0.32: how big the ship looks (its radius over its distance from
        the view) - tiny ones get no sparks or arcs, and smoke less often */
     {
@@ -1005,6 +1018,10 @@ void hdEffectsThink(Ship *ship)
             t = (0.85f - h) / 0.6f;
             t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
             cond = t * t * (3.0f - 2.0f * t);
+            if (small)
+            {
+                cond = h <= 0.20f ? 1.0f : 0.0f;
+            }
             if (hdEnv(1))
             {
                 cond = 1.0f;
@@ -1015,11 +1032,15 @@ void hdEffectsThink(Ship *ship)
             }
             e->nextBurnRoll[i] = now + 8.0f;
         }
+        if (small && ship->health * ship->staticinfo->oneOverMaxHealth > 0.20f)
+        {
+            e->burnUntil[i] = 0.0f;
+        }
         if (now >= e->burnUntil[i])
         {
             /* PC VR 0.31.1: a beam gouge that isn't burning still shorts out
                now and then - a single arc every few seconds */
-            if (m->kind == HD_BEAM && now >= e->nextFx[i] && angular >= 0.012f)
+            if (m->kind == HD_BEAM && !small && now >= e->nextFx[i] && angular >= 0.012f)
             {
                 real32 pos[3], out[3];
 
@@ -1074,9 +1095,9 @@ void hdEffectsThink(Ship *ship)
             e->nextSmoke[i] = now + (m->kind == HD_HEAVY ? 0.9f : m->kind == HD_MISSILE ? 1.6f : 2.6f) * (0.8f + 0.5f * hdRand01())
                                 * (angular < 0.02f ? 3.0f : 1.0f);
         }
-        if (angular < 0.012f)
+        if (angular < 0.012f || small)
         {
-            continue;                   /* too small to see sparks or arcs */
+            continue;                   /* too small to see sparks or arcs (small craft: never) */
         }
         if (now >= e->nextFx[i])
         {
