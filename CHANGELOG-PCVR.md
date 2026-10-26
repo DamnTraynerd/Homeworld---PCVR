@@ -2,9 +2,28 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.32"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.32.1"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.32.1 — detail by on-screen size, Reduced effects, lighter small-craft damage
+- **Ship detail follows what you can see.** In the headset each ship's
+  model is picked by how big it looks from your head: full detail when it's
+  large on screen, simpler models as it shrinks, the simplest when it's a
+  few pixels. Leaning in close to a ship always brings full detail. This
+  replaces the game's 1999 system, which went by distance from the game
+  camera and cut detail further to stay near 2000 polygons a frame. (The
+  "always full detail" setting had been saved off, so that old system was
+  what you were getting.) Simpler models also pick simpler explosions and
+  damage effects. The PERF line now shows how many ships are drawn at each
+  level.
+- **Effects: Full / Reduced** (tablet Display tab). Reduced halves how
+  often an effect may repeat in a burst and the particles each one throws,
+  and halves battle-damage sparks.
+- **Fighters and corvettes** keep at most 4 damage marks and never spark or
+  arc. Fighters never burn; corvettes only at 20% health or less, on at
+  most 2 marks, and those fires go out if the corvette is repaired above
+  20%. The game's own damage smoke on all ships is unchanged.
 
 ## 0.32 — performance, flicker, controls
 - **Performance.** A GL error raised every frame by animated mesh effects

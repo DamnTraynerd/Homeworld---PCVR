@@ -857,6 +857,10 @@ static void hdSpawnSparks(Ship *ship, real32 const pos[3], real32 const out[3], 
     vector w, dirW, dl;
     sdword k;
 
+    if (count > 1 && vrEffectsReduced())
+    {
+        count = (count + 1) / 2;            /* PC VR 0.32.1: Effects -> Reduced */
+    }
     hdBasis(out, a1, a2);
     hdLocalToWorld(ship, pos, &w);
     for (k = 0; k < count; k++)

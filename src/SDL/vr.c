@@ -706,13 +706,19 @@ static void vrPerfFrame(Uint64 waitStart, Uint64 waitEnd, XrDuration period)
     vr.perfLastWaitEnd = waitEnd;
     if ((double)(waitEnd - vr.perfStart) / freq >= 60.0 && vr.perfFrames > 0)
     {
+        extern udword lodVrDrawn[4];
+        double perEye = 2.0 * vr.perfFrames;
+
         SDL_Log("PERF last %.0f s: %d frames (headset %.1f Hz), %d late (%.1f%%), "
                 "frame interval avg %.1f ms, game busy avg %.1f ms max %.1f ms, "
-                "GPU both eyes avg %.1f ms max %.1f ms",
+                "GPU both eyes avg %.1f ms max %.1f ms, "
+                "ships per eye by detail level 0/1/2/3: %.0f/%.0f/%.0f/%.0f",
                 (double)(waitEnd - vr.perfStart) / freq, (int)vr.perfFrames, 1000.0 / periodMs,
                 (int)vr.perfLate, 100.0 * vr.perfLate / vr.perfFrames,
                 vr.perfSumInterval / vr.perfFrames, vr.perfSumBusy / vr.perfFrames, vr.perfMaxBusy,
-                vr.perfGpuSamples > 0 ? vr.perfSumGpu / vr.perfGpuSamples : 0.0, vr.perfMaxGpu);
+                vr.perfGpuSamples > 0 ? vr.perfSumGpu / vr.perfGpuSamples : 0.0, vr.perfMaxGpu,
+                lodVrDrawn[0] / perEye, lodVrDrawn[1] / perEye, lodVrDrawn[2] / perEye, lodVrDrawn[3] / perEye);
+        memset(lodVrDrawn, 0, sizeof(lodVrDrawn));
         vr.perfStart = waitEnd;
         vr.perfFrames = vr.perfLate = 0;
         vr.perfSumInterval = vr.perfSumBusy = vr.perfMaxBusy = 0.0;
@@ -4022,7 +4028,8 @@ static void vrShipListLayout(vrcard const* card, bool32 draw)   /* Ships tab */
 #define VR_SET_LIGHTING    14   /* PC VR 0.26 */
 #define VR_SET_TEXTURES    15   /* PC VR 0.27 */
 #define VR_SET_DAMAGE      16   /* PC VR 0.30 */
-#define VR_SET_COUNT       17
+#define VR_SET_EFFECTS     17   /* PC VR 0.32.1 */
+#define VR_SET_COUNT       18
 
 typedef struct {
     char const* key;            /* in vrsettings.cfg */
@@ -4050,6 +4057,7 @@ static vrsettingdef const vrSettingDefs[VR_SET_COUNT] = {
     { "lighting",    "Hull lighting", 4, 2, { "Classic", "Smooth", "Shadows", "Cel shaded" } },
     { "textures",    "Textures",     3, 1, { "Original", "HD", "Illustrated" } },
     { "battle_damage", "Battle damage", 2, 0, { "On", "Off" } },
+    { "effects",     "Effects",      2, 0, { "Full", "Reduced" } },
 };
 
 static sdword vrSettings[VR_SET_COUNT];
@@ -4246,7 +4254,7 @@ static sdword const vrComfortSettings[] = {
 };
 static sdword const vrDisplaySettings[] = {
     VR_SET_RANGE, VR_SET_MIRROR, VR_SET_MSAA,
-    VR_SET_FPS, VR_SET_BLOOM, VR_SET_LIGHTING, VR_SET_TEXTURES, VR_SET_DAMAGE
+    VR_SET_FPS, VR_SET_BLOOM, VR_SET_LIGHTING, VR_SET_TEXTURES, VR_SET_DAMAGE, VR_SET_EFFECTS
 };
 
 static void vrSettingsTabLayout(vrcard const* card, bool32 draw)
@@ -7305,6 +7313,13 @@ real32 vrEyePixelsPerDegree(void)
 bool32 vrBattleDamageShown(void)
 {
     return vrSettings[VR_SET_DAMAGE] == 0;
+}
+
+/* PC VR 0.32.1: tablet Display -> Effects: Reduced halves how often effects
+   may repeat and how many particles each one throws */
+bool32 vrEffectsReduced(void)
+{
+    return vrSettings[VR_SET_EFFECTS] == 1;
 }
 
 sdword vrEyeLightingMode(void)

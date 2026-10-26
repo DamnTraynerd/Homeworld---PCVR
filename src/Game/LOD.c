@@ -20,6 +20,11 @@
 #include "texreg.h"
 #include "LOD.h"
 #include "Options.h"
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+#include <math.h>
+#include "vr.h"
+#include "vrworld.h"
+#endif
 
 extern meshdata *defaultmesh;          // hack for now.  remove later when defaults no longer needed
 
@@ -265,6 +270,50 @@ sdword rndLOD = 0;
 sdword lodTuningMode = FALSE;
 sdword lodDrawingMode = FALSE;
 #endif
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+/*-----------------------------------------------------------------------------
+    PC VR 0.32.1: in the headset, the detail level is "full detail when it
+    can be seen". The game's own switch points were set by distance from a
+    monitor camera, and scaled down further by AutoLOD's polygon budget; here the level comes from how big the
+    ship actually looks from your head - its radius on screen in headset
+    pixels - so a ship you lean right up to stays at full detail however far
+    the game camera is, and a fighter a few pixels across draws its simplest
+    model. Only the model's mesh levels are used (never sprites or nothing),
+    and it takes a 20% smaller size to drop a level than to regain it, so
+    ships hovering at a boundary don't flicker between models.
+----------------------------------------------------------------------------*/
+#define LOD_VR_PX_PER_RADIAN 1100.0f        /* a typical PC headset eye */
+static real32 const lodVrPixels[3] = {60.0f, 24.0f, 10.0f};     /* radius for levels 0, 1, 2 */
+udword lodVrDrawn[4];                       /* for the PERF log: picks at each level */
+
+static bool32 lodVrPick(SpaceObj *obj, lodinfo *info, vector *ship)
+{
+    vector head;
+    real32 dx, dy, dz, d, px;
+    sdword last = 0, want, cur = obj->currentLOD;
+
+    if (!vrActive() || !vrWorldListener(&head, NULL, NULL))
+    {
+        return FALSE;                       /* monitor, sensors, briefings: as before */
+    }
+    while (last + 1 < info->nLevels && (info->level[last + 1].flags & LM_LODType) == LT_Mesh)
+    {
+        last++;
+    }
+    dx = ship->x - head.x; dy = ship->y - head.y; dz = ship->z - head.z;
+    d = sqrtf(dx * dx + dy * dy + dz * dz);
+    d = d > 1.0f ? d : 1.0f;
+    px = obj->staticinfo->staticheader.staticCollInfo.approxcollspheresize / d * LOD_VR_PX_PER_RADIAN;
+    for (want = 0; want < 3 && px < lodVrPixels[want] * (want < cur ? 1.0f : 0.8f); want++)
+    {
+        ;
+    }
+    obj->currentLOD = want < last ? want : last;
+    lodVrDrawn[obj->currentLOD < 3 ? obj->currentLOD : 3]++;
+    return TRUE;
+}
+#endif
+
 lod *lodLevelGet(void *spaceObj, vector *camera, vector *ship)
 {
     real32 distance;
@@ -303,7 +352,14 @@ lod *lodLevelGet(void *spaceObj, vector *camera, vector *ship)
         }
     }
 
+#if defined(HW_ENABLE_VR) && !defined(HW_VR_GL4ES)
+    /* in the headset the size-based pick always applies (the saved noLOD
+       setting had quietly left the 1999 distance levels and AutoLOD's
+       2000-polygon budget in charge); elsewhere, as before */
+    if (!lodVrPick(obj, info, ship) && opNoLODVal) obj->currentLOD = 0;
+#else
     if (opNoLODVal) obj->currentLOD = 0;
+#endif
 
     dbgAssertOrIgnore(obj->currentLOD >= 0);
     dbgAssertOrIgnore(obj->currentLOD < info->nLevels);             //verify we are within the available levels of detail

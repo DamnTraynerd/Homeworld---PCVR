@@ -7,6 +7,9 @@
     Copyright Relic Entertainment, Inc.  All rights reserved.
 =============================================================================*/
 
+#if defined(HW_ENABLE_VR)
+#include "vr.h"
+#endif
 #include "ETG.h"
 #ifdef __ANDROID__
     #include <SDL2/SDL.h>
@@ -7678,6 +7681,12 @@ bool32 etgFrequencyExceeded(etgeffectstatic *stat)
     }
 
     max = max * etgHistoryScalar / 256;
+#if defined(HW_ENABLE_VR)
+    if (vrEffectsReduced())
+    {
+        max = (max + 1) / 2;                                //PC VR 0.32.1: Effects -> Reduced
+    }
+#endif
     if (countThisSecond >= max)
     {
         return(TRUE);                                       //all used, don't play

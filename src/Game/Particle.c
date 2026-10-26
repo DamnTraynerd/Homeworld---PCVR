@@ -22,6 +22,9 @@
 #include "Debug.h"
 #include "Memory.h"
 #include "Particle.h"
+#if defined(HW_ENABLE_VR)
+#include "vr.h"
+#endif
 #include "render.h"
 #include "Mesh.h"
 #include "FastMath.h"
@@ -2765,6 +2768,12 @@ psysPtr partCreationHelper(particleType t, udword n, udword dist)
 
     isWorldspace = (bool32)bitTest(pat.flags, PART_WORLDSPACE);
 
+#if defined(HW_ENABLE_VR)
+    if (n >= 4 && vrEffectsReduced())
+    {
+        n = (n + 1) / 2;                    /* PC VR 0.32.1: Effects -> Reduced */
+    }
+#endif
     g_Billboarded = FALSE;
     switch (t)
     {
