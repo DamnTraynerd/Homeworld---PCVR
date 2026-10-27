@@ -9395,13 +9395,17 @@ static void vrFrameInner(void)
                 testEyeEvery = testEyeEvery < 1 ? 1 : testEyeEvery;
             }
             {
-                bool32 eyesDrawn;
+                bool32 eyesDrawn = FALSE;
 
-                vrPerfGpuBegin();
-                eyesDrawn = !vrCinemaActive()
-                    && (testEyeEvery == 1 || vr.frameCount % (udword)testEyeEvery == 0)
-                    && vrRenderEyes(frameState.predictedDisplayTime);
-                vrPerfGpuEnd();
+                /* PC VR 0.33.3: timed only when the eyes are actually drawn,
+                   so cutscenes don't pull the PERF average down */
+                if (!vrCinemaActive()
+                    && (testEyeEvery == 1 || vr.frameCount % (udword)testEyeEvery == 0))
+                {
+                    vrPerfGpuBegin();
+                    eyesDrawn = vrRenderEyes(frameState.predictedDisplayTime);
+                    vrPerfGpuEnd();
+                }
                 if (eyesDrawn)
                 {
                     layers[layerCount++] = (XrCompositionLayerBaseHeader const*)&vr.projLayer;

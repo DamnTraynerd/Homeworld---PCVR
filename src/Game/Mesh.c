@@ -2139,6 +2139,7 @@ static struct
     udword size, used;              /* used counts tombstones too */
     void *context;
     udword built;
+    sdword filter;                  /* PC VR 0.33.3: texLinearFiltering when built */
 } mg;
 
 static udword mgHash(void const *p, udword size)
@@ -2178,6 +2179,30 @@ static bool32 mgInit(void)
         mg.table = NULL;
         mg.size = mg.used = 0;
         mg.context = SDL_GL_GetCurrentContext();
+        mg.filter = texLinearFiltering;
+    }
+    /* PC VR 0.33.3: the game nudges every mesh's texture coordinates when
+       texture filtering is switched; copies made before are stale, so they
+       are all rebuilt from the nudged ones */
+    if (mg.ok && mg.filter != (sdword)texLinearFiltering)
+    {
+        udword i;
+
+        for (i = 0; i < mg.size; i++)
+        {
+            if (mg.table[i].object != NULL && mg.table[i].object != MG_TOMBSTONE)
+            {
+                mg.del(1, &mg.table[i].vbo);
+                free(mg.table[i].runs);
+            }
+        }
+        if (mg.table != NULL)
+        {
+            memset(mg.table, 0, sizeof(mgentry) * mg.size);
+        }
+        mg.used = 0;
+        mg.filter = texLinearFiltering;
+        SDL_Log("VR: ship models re-sent after a texture filtering change");
     }
     return mg.ok;
 }

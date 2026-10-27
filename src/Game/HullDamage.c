@@ -36,7 +36,6 @@
 #include <SDL2/SDL.h>
 
 #define HD_TABLE_SIZE   4096            /* power of two, >> ships alive */
-#define HD_TOMBSTONE    ((Ship *)(intptr_t)-1)
 #define HD_FILE_MAGIC   "HWDMG003"
 #define HD_FILE_MAGIC2  "HWDMG002"          /* 0.29 files: no kinds, nothing repaired */
 
@@ -60,6 +59,13 @@ typedef struct
 
 static hdentry *hdTable[HD_TABLE_SIZE];
 static sdword hdLive = 0;
+/* PC VR 0.33.3: a destroyed ship's slot holds this marker, its record freed;
+   once a quarter of the table is markers it is rebuilt, so lookups never
+   end up walking a table full of the dead (it used to fill over a long
+   campaign, and every undamaged ship then scanned all of it, every frame) */
+static hdentry hdDeadMarker;
+#define HD_DEAD (&hdDeadMarker)
+static sdword hdDead = 0;
 
 static udword hdHash(Ship *ship)
 {
@@ -87,7 +93,7 @@ static hdentry **hdFind(Ship *ship, bool32 create)
             }
             break;
         }
-        if (e->ship == HD_TOMBSTONE)
+        if (e == HD_DEAD)
         {
             if (firstFree == NULL)
             {
@@ -104,14 +110,18 @@ static hdentry **hdFind(Ship *ship, bool32 create)
     {
         return NULL;
     }
-    if (*firstFree != NULL)
     {
-        free(*firstFree);                       /* a tombstone */
-    }
-    *firstFree = calloc(1, sizeof(hdentry));
-    if (*firstFree == NULL)
-    {
-        return NULL;
+        hdentry *fresh = calloc(1, sizeof(hdentry));
+
+        if (fresh == NULL)
+        {
+            return NULL;
+        }
+        if (*firstFree == HD_DEAD)
+        {
+            hdDead--;
+        }
+        *firstFree = fresh;
     }
     (*firstFree)->ship = ship;
     (*firstFree)->lastHealth = ship->health;
@@ -404,6 +414,33 @@ hdmark const *hdMarks(Ship *ship, sdword *count)
     return (*slot)->mark;
 }
 
+/* rebuild the table without the dead markers */
+static void hdRehash(void)
+{
+    static hdentry *live[HD_TABLE_SIZE];
+    sdword i, n = 0;
+
+    for (i = 0; i < HD_TABLE_SIZE; i++)
+    {
+        if (hdTable[i] != NULL && hdTable[i] != HD_DEAD)
+        {
+            live[n++] = hdTable[i];
+        }
+        hdTable[i] = NULL;
+    }
+    hdDead = 0;
+    for (i = 0; i < n; i++)
+    {
+        udword h = hdHash(live[i]->ship);
+
+        while (hdTable[h] != NULL)
+        {
+            h = (h + 1) & (HD_TABLE_SIZE - 1);
+        }
+        hdTable[h] = live[i];
+    }
+}
+
 /* the ship is being freed - forget it (its address may be reused) */
 void hdShipGone(Ship *ship)
 {
@@ -412,9 +449,14 @@ void hdShipGone(Ship *ship)
     hdfxShipGone(ship);
     if (slot != NULL)
     {
-        (*slot)->ship = HD_TOMBSTONE;
-        (*slot)->count = 0;
+        free(*slot);
+        *slot = HD_DEAD;
         hdLive--;
+        hdDead++;
+        if (hdDead > HD_TABLE_SIZE / 4)
+        {
+            hdRehash();
+        }
     }
 }
 
@@ -424,10 +466,14 @@ void hdClear(void)
 
     for (i = 0; i < HD_TABLE_SIZE; i++)
     {
-        free(hdTable[i]);
+        if (hdTable[i] != HD_DEAD)
+        {
+            free(hdTable[i]);
+        }
         hdTable[i] = NULL;
     }
     hdLive = 0;
+    hdDead = 0;
     hdfxShipGone(NULL);                 /* PC VR 0.30: drop all arcs (they point at ships) */
 }
 
@@ -458,7 +504,7 @@ void hdSave(char const *saveFileName)
     {
         hdentry *e = hdTable[i];
 
-        if (e != NULL && e->ship != HD_TOMBSTONE && e->count > 0)
+        if (e != NULL && e != HD_DEAD && e->count > 0)
         {
             udword number = e->ship->shipID.shipNumber;
 
@@ -640,6 +686,7 @@ void hdTestInject(struct Ship *ship)
 #include "vr.h"
 #include "Mesh.h"
 #include "LOD.h"
+#include "vrworld.h"
 
 #define HDFX_SPARKS 1500
 #define HDFX_ARCS   96
@@ -998,8 +1045,19 @@ void hdEffectsThink(Ship *ship)
     /* PC VR 0.32: how big the ship looks (its radius over its distance from
        the view) - tiny ones get no sparks or arcs, and smoke less often */
     {
-        real32 d2 = ship->cameraDistanceSquared > 1.0f ? ship->cameraDistanceSquared : 1.0f;
+        real32 d2 = ship->cameraDistanceSquared;
+        vector head;
 
+        /* PC VR 0.33.3: from the player's head when there is one, as the
+           detail levels are - leaning in to a ship should show its sparks */
+        if (vrWorldListener(&head, NULL, NULL))
+        {
+            vector d;
+
+            vecSub(d, ship->posinfo.position, head);
+            d2 = vecMagnitudeSquared(d);
+        }
+        d2 = d2 > 1.0f ? d2 : 1.0f;
         angular = ship->staticinfo->staticheader.staticCollInfo.approxcollspheresize / sqrtf(d2);
     }
     /* the worst few unrepaired marks: heavy damage, then missile holes, then beam gouges */
@@ -1150,9 +1208,30 @@ static real32 hdfxFade(real32 px, real32 lo, real32 span)
     return f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
 }
 
+/* PC VR 0.33.3: the game clock moves in ticks (about 64 a second) while the
+   headset draws more often, so sparks stepped rather than flew. Between
+   ticks the clock is carried on by real time, never more than a tick
+   ahead - so a paused game still holds them still. */
+static real32 hdfxClock(void)
+{
+    static real32 lastUniv = -1.0f;
+    static Uint64 realAt = 0;
+    Uint64 nowReal = SDL_GetPerformanceCounter();
+    real32 extra;
+
+    if (universe.totaltimeelapsed != lastUniv)
+    {
+        lastUniv = universe.totaltimeelapsed;
+        realAt = nowReal;
+    }
+    extra = (real32)((double)(nowReal - realAt) / (double)SDL_GetPerformanceFrequency());
+    extra = extra < 0.0f ? 0.0f : extra > 1.0f / 64.0f ? 1.0f / 64.0f : extra;
+    return lastUniv + extra;
+}
+
 void hdfxRender(void)
 {
-    real32 now = universe.totaltimeelapsed, dt, scale = vrEyeLineScale();
+    real32 now = hdfxClock(), dt, scale = vrEyeLineScale();
     sdword i, n;
     sdword wasAdditive, wasTex, wasLit;
     GLboolean depthWrite, blendOn;

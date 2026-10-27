@@ -3747,12 +3747,15 @@ static void vrwFocusAll(FocusCommand* sel)
     real32 lo[3], hi[3], centre[3], r2 = 0.0f, fit;
     sdword i, k;
     bool32 again;
+    CameraStackEntry* before;
 
     if (sel->numShips <= 0)
     {
         return;
     }
     vrw.freeLook = FALSE;                           //go to the group, not where the glide left the view
+    before = currentCameraStackEntry(cc);
+    cc->zoomInCloseAsPossible = FALSE;              //PC VR 0.33.3: only this focus may set it
     RENDER_VIEWABLE_DISTANCE_SQR = 1.0e18f;         //keep every ship
     VRW_KEEP_HEADING(ccFocus(cc, sel));
     RENDER_VIEWABLE_DISTANCE_SQR = saved;
@@ -3760,6 +3763,10 @@ static void vrwFocusAll(FocusCommand* sel)
     cc->zoomInCloseAsPossible = FALSE;
 
     entry = currentCameraStackEntry(cc);
+    if (entry == before && !again)
+    {
+        return;                                     //the game refused the focus (a tutorial step)
+    }
     if (entry->focus.numShips <= 0)
     {
         return;
@@ -5856,8 +5863,6 @@ void vrWorldDrawOverlays(void)
     }
 }
 
-#endif /* HW_ENABLE_VR */
-
 /* PC VR 0.32: zoom so that `target` stays where it is in the room while
    everything grows or shrinks around it - the left stick's zoom toward what
    the left laser is on. FALSE when the ship is gone or the view can't zoom. */
@@ -5903,3 +5908,5 @@ bool32 vrWorldZoomAround(void* target, real32 ratio)
     return TRUE;
 }
 
+
+#endif /* HW_ENABLE_VR */

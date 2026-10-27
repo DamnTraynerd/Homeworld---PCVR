@@ -2,9 +2,27 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.33.2"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.33.3"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.33.3 — fixes from a full review
+- **No slowdown in long campaigns.** When a damaged ship was destroyed its
+  battle-damage record stayed behind; over a long campaign they filled the
+  table, and every undamaged ship then searched all of it, every frame.
+  Records are now freed and the table tidied as ships die.
+- **Smoother sparks.** They moved in steps with the game clock (about 64
+  ticks a second) while the headset draws more often; they now move
+  smoothly between ticks (and still stop when the game is paused).
+- **Sparks and arcs judge distance from your head**, like the detail
+  levels: leaning in to a burning ship shows them.
+- **Texture filtering changes** mid-game are picked up by the ship models
+  kept on the graphics card.
+- **The PERF line's graphics-card time** no longer counts cutscene frames,
+  which pulled the average down.
+- **Right stick click** does nothing when the game refuses a focus (some
+  tutorial steps), instead of re-framing the group.
+- The non-VR (desktop and web) build compiles again.
 
 ## 0.33.2 — framing spread-out groups, no peeking past your sensors
 - **Right stick click frames the whole selection.** Homeworld's focus
