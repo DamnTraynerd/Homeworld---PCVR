@@ -179,6 +179,9 @@ static char const* const vlVertex =
     "  sp = (dmgMat * gl_Vertex).xyz; sn = (dmgMat * vec4(gl_Normal, 0.0)).xyz;\n"
     "  fogz = abs(ev.z);\n"
     "  gl_TexCoord[0] = gl_MultiTexCoord0;\n"
+    /* PC VR 0.33.4: user clip planes (the hyperspace window that reveals a
+       ship as it arrives) only apply to shaders that write gl_ClipVertex */
+    "  gl_ClipVertex = ev;\n"
     "  gl_Position = gl_ProjectionMatrix * ev;\n"
     "}\n";
 
@@ -311,6 +314,7 @@ static char const* const vlOutlineVertex =
     "  float l = length(d);\n"
     "  if (l > 1e-6) p.xy += (d / l) * (width * 2.0 / viewport) * p.w;\n"
     "  fogz = abs(ev.z);\n"
+    "  gl_ClipVertex = ev;\n"
     "  gl_Position = p;\n"
     "}\n";
 

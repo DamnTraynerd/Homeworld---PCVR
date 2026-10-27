@@ -2,9 +2,22 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.33.3"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.33.4"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.33.4 — hyperspace window, cutscene detail
+- **Ships come through the hyperspace window properly again.** Arriving
+  and leaving, the part of a ship that hasn't passed through the window is
+  hidden, as in the original game. Since smooth lighting (0.26) the hull
+  shader ignored the game's clip plane, so with any Hull lighting other
+  than Classic the whole ship showed from the start and the window just
+  slid over it.
+- **Cutscenes in full detail.** Ships were picked their detail level from
+  where your head had been in the battle before the cutscene, which the
+  cutscene camera is usually nowhere near, so they showed their simplest
+  models. Cutscenes now always draw full detail, and sound and sparks
+  follow the cutscene camera while it plays.
 
 ## 0.33.3 — fixes from a full review
 - **No slowdown in long campaigns.** When a damaged ship was destroyed its

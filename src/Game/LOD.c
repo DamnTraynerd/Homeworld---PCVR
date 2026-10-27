@@ -292,6 +292,11 @@ static bool32 lodVrPick(SpaceObj *obj, lodinfo *info, vector *ship)
     real32 dx, dy, dz, d, px;
     sdword last = 0, want, cur = obj->currentLOD;
 
+    if (vrActive() && vrCinemaActive())
+    {
+        obj->currentLOD = 0;                /* PC VR 0.33.4: cutscenes in full detail */
+        return TRUE;
+    }
     if (!vrActive() || !vrWorldListener(&head, NULL, NULL))
     {
         return FALSE;                       /* monitor, sensors, briefings: as before */

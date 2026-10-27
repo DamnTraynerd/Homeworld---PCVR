@@ -23,6 +23,7 @@ bool32 vrInit(sdword width, sdword height);
 
 /* TRUE when an OpenXR session is up (init succeeded and not shut down). */
 bool32 vrActive(void);
+bool32 vrCinemaActive(void);                /* cutscene on the cinema screen */
 
 /* Present the frame currently in the window framebuffer to the headset.
    Called from rndFlush() before SDL_GL_SwapWindow. Also pumps OpenXR

@@ -20,6 +20,7 @@
 #include "Tweak.h"
 #include "vrworld.h"
 real32 vrViewSizeMetres(void);                  /* vr.c (PC VR 0.33.2) */
+bool32 vrCinemaActive(void);                    /* vr.c */
 
 #include <math.h>
 #include <string.h>
@@ -2017,7 +2018,10 @@ void vrWorldSetHead(real32 const pos[3], real32 const fwd[3], real32 const right
 
 bool32 vrWorldListener(void* posOut, void* fwdOut, void* rightOut)
 {
-    if (!vrwHead.valid || !vrw.worldValid || vrWorldSensorsActive())
+    /* PC VR 0.33.4: not during a cutscene - the headset view isn't drawn, so
+       the head's place in the battle is stale (detail levels, sparks and
+       sound then follow the cutscene camera, as in the original game) */
+    if (!vrwHead.valid || !vrw.worldValid || vrWorldSensorsActive() || vrCinemaActive())
     {
         return FALSE;
     }
