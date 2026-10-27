@@ -7507,6 +7507,13 @@ sdword vrEyeLightingMode(void)
 
 /* PC VR 0.28: ink outline width in pixels - wider in the headset, whose
    pixels are about 1.7x denser per degree than a monitor's */
+/* PC VR 0.33.2: the battle's size in the room (the focus-to-camera
+   distance, in metres, that the game camera's distance maps onto) */
+real32 vrViewSizeMetres(void)
+{
+    return vr.viewDist > 0.0f ? vr.viewDist : VR_TABLE_DIST;
+}
+
 real32 vrCelOutlineWidth(void)
 {
     return vr.eyeActive ? 4.0f : 2.5f;

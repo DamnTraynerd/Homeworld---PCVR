@@ -2,9 +2,28 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.33.1"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.33.2"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.33.2 — framing spread-out groups, no peeking past your sensors
+- **Right stick click frames the whole selection.** Homeworld's focus
+  dropped any ship more than 10 km from the group's average position - out
+  of the selection itself - so a spread-out group lost ships and the view
+  went to one cluster. Now every ship stays selected, and the view zooms
+  out as needed to fit them all (about a metre across in front of you).
+  Pressing again frames the group exactly, instead of diving into its
+  middle. The left stick click (focus) does the same.
+- **The click goes to the group even after gliding away.** It used to stay
+  where the glide had left the view when the selection hadn't changed.
+- **Zooming in from a wide framing is smooth**, instead of snapping back to
+  the usual zoom-out limit.
+- **Enemies outside your sensors stay hidden.** The original game's
+  "always draw what's near the camera" allowance was measured from the
+  camera's focus point, which in the headset can be glided far from your
+  fleet or across the sensor map. It's now measured from your own and
+  allied ships: an undetected enemy only shows within the original game's
+  distance of one of them.
 
 ## 0.33.1 — steadier jumps and sensor map
 - **Jumps keep the way you're facing.** Following a ship (right stick

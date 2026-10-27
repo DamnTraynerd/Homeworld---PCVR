@@ -795,6 +795,8 @@ static sdword hdEmitterCap(Ship *ship)
     }
 }
 
+void dmgCoordSysFromVector(matrix* m, vector* axis);    /* Damage.c */
+
 static void hdSpawnSmoke(Ship *ship, real32 const pos[3], real32 const out[3], real32 size)
 {
     etglod *table;

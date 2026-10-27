@@ -19,6 +19,7 @@
 
 #include "Tweak.h"
 #include "vrworld.h"
+real32 vrViewSizeMetres(void);                  /* vr.c (PC VR 0.33.2) */
 
 #include <math.h>
 #include <string.h>
@@ -3713,6 +3714,101 @@ static void vrwCameraTouched(sdword flags)
     }
 }
 
+/* PC VR 0.33.2: a zoom that respects a group framed further out than the
+   camera's usual limit - zooming in from there goes smoothly in, rather
+   than snapping straight back to the limit; zooming further out stops */
+static void vrwZoomCamera(Camera* c, real32 ratio)
+{
+    if (c->distance > c->farthestZoom && !c->ignoreZoom)
+    {
+        if (ratio < 1.0f)
+        {
+            c->distance *= ratio;
+        }
+        return;
+    }
+    cameraZoom(c, ratio, TRUE);
+}
+
+/* PC VR 0.33.2: focus the camera on a group, keeping every ship in it.
+   Homeworld's focus drops any ship more than 10 km from the group's average
+   position - out of the selection itself, not just the camera's copy - so a
+   spread-out group lost its outliers and the view went to one cluster.
+   Then frame them all: the first press zooms out only if the group doesn't
+   fit; pressing again (the game's "zoom in close") frames it exactly,
+   about a metre across in the room, rather than diving into its middle. */
+static void vrwFocusAll(FocusCommand* sel)
+{
+    extern real32 RENDER_VIEWABLE_DISTANCE_SQR;
+    CameraCommand* cc = &universe.mainCameraCommand;
+    real32 saved = RENDER_VIEWABLE_DISTANCE_SQR;
+    Camera* remember;
+    CameraStackEntry* entry;
+    real32 lo[3], hi[3], centre[3], r2 = 0.0f, fit;
+    sdword i, k;
+    bool32 again;
+
+    if (sel->numShips <= 0)
+    {
+        return;
+    }
+    vrw.freeLook = FALSE;                           //go to the group, not where the glide left the view
+    RENDER_VIEWABLE_DISTANCE_SQR = 1.0e18f;         //keep every ship
+    VRW_KEEP_HEADING(ccFocus(cc, sel));
+    RENDER_VIEWABLE_DISTANCE_SQR = saved;
+    again = cc->zoomInCloseAsPossible;
+    cc->zoomInCloseAsPossible = FALSE;
+
+    entry = currentCameraStackEntry(cc);
+    if (entry->focus.numShips <= 0)
+    {
+        return;
+    }
+    for (k = 0; k < 3; k++)
+    {
+        lo[k] = 1e30f; hi[k] = -1e30f;
+    }
+    for (i = 0; i < entry->focus.numShips; i++)
+    {
+        real32 const* p = (real32 const*)&entry->focus.ShipPtr[i]->posinfo.position;
+
+        for (k = 0; k < 3; k++)
+        {
+            lo[k] = p[k] < lo[k] ? p[k] : lo[k];
+            hi[k] = p[k] > hi[k] ? p[k] : hi[k];
+        }
+    }
+    for (k = 0; k < 3; k++)
+    {
+        centre[k] = (lo[k] + hi[k]) * 0.5f;
+    }
+    for (i = 0; i < entry->focus.numShips; i++)
+    {
+        Ship* ship = entry->focus.ShipPtr[i];
+        real32 const* p = (real32 const*)&ship->posinfo.position;
+        real32 dx = p[0] - centre[0], dy = p[1] - centre[1], dz = p[2] - centre[2];
+        real32 rad = ship->staticinfo->staticheader.staticCollInfo.approxcollspheresize;
+        real32 d = fsqrt(dx * dx + dy * dy + dz * dz) + rad;
+
+        r2 = d * d > r2 ? d * d : r2;
+    }
+    /* the group's radius about half a metre in the room */
+    fit = fsqrt(r2) * vrViewSizeMetres() / 0.5f;
+    remember = vrwRememberCamera();
+    if (fit < remember->closestZoom)
+    {
+        fit = remember->closestZoom;
+    }
+    if (again || remember->distance < fit)
+    {
+        SDL_Log("VR: framing %d ship(s), %.0f across: camera %.0f -> %.0f%s",
+                (int)entry->focus.numShips, fsqrt(r2) * 2.0f, remember->distance, fit,
+                again ? " (pressed again)" : "");
+        remember->distance = fit;
+        cameraSetEyePosition(remember);
+    }
+}
+
 real32 vrWorldCameraZoom(real32 ratio)
 {
     real32 before, appliedRatio;
@@ -3722,8 +3818,8 @@ real32 vrWorldCameraZoom(real32 ratio)
         return 1.0f;
     }
     before = vrwActualCamera()->distance;
-    cameraZoom(vrwRememberCamera(), ratio, TRUE);
-    cameraZoom(vrwActualCamera(), ratio, TRUE);
+    vrwZoomCamera(vrwRememberCamera(), ratio);
+    vrwZoomCamera(vrwActualCamera(), ratio);
     appliedRatio = vrwActualCamera()->distance / before;
     vrwCameraTouched(CAM_USER_MOVED | CAM_USER_ZOOMED);
     return ratio / appliedRatio;                            //residual ratio
@@ -3741,7 +3837,7 @@ void vrWorldCameraFocusSelection(void)
     }
     if (vrw.worldValid && selSelected.numShips > 0)
     {
-        VRW_KEEP_HEADING(ccFocus(&universe.mainCameraCommand, (FocusCommand*)&selSelected));
+        vrwFocusAll((FocusCommand*)&selSelected);
         tutGameMessage("KB_Focus");
     }
 }
@@ -3761,7 +3857,7 @@ bool32 vrWorldFollowSelection(void)
     }
     else
     {
-        VRW_KEEP_HEADING(ccFocus(&universe.mainCameraCommand, (FocusCommand*)&selSelected));
+        vrwFocusAll((FocusCommand*)&selSelected);
         tutGameMessage("KB_Focus");
     }
     vrw.followShip = selSelected.numShips == 1 ? (void*)selSelected.ShipPtr[0] : NULL;
@@ -5790,8 +5886,8 @@ bool32 vrWorldZoomAround(void* target, real32 ratio)
     }
     p = ship->collInfo.collPosition;
     before = vrwActualCamera()->distance;
-    cameraZoom(vrwRememberCamera(), ratio, TRUE);
-    cameraZoom(vrwActualCamera(), ratio, TRUE);
+    vrwZoomCamera(vrwRememberCamera(), ratio);
+    vrwZoomCamera(vrwActualCamera(), ratio);
     applied = vrwActualCamera()->distance / before;
     /* a zoom about the focus point, then the focus slid toward the ship by
        the same proportion: together, a zoom about the ship */

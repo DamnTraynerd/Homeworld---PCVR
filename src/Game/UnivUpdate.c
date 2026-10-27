@@ -7083,6 +7083,59 @@ static bool32 univFarShipUndetected(Ship *ship)
     return TRUE;
 }
 
+/* PC VR 0.33.2: the "within the original distance" allowance above was
+   measured from the camera's focus point. The original camera could only
+   sit on your own ships, so that meant "near your fleet"; in the headset
+   the focus can be glided kilometres away and across the sensor map, and
+   every undetected enemy near it was drawn. Now the allowance is measured
+   from your own and allied ships: an undetected enemy shows only within
+   the original game's distance of one of them. */
+#define UNIV_FRIEND_MAX 1024
+static vector univFriendPos[UNIV_FRIEND_MAX];
+static sdword univFriendCount;
+
+static void univGatherFriends(void)
+{
+    Node *node;
+    Player *me = universe.curPlayerPtr;
+
+    univFriendCount = 0;
+    if (me == NULL)
+    {
+        return;
+    }
+    for (node = universe.ShipList.head; node != NULL && univFriendCount < UNIV_FRIEND_MAX; node = node->next)
+    {
+        Ship *ship = (Ship *)listGetStructOfNode(node);
+
+        if ((ship->flags & SOF_Dead) || (ship->flags & SOF_Hide))
+        {
+            continue;
+        }
+        if (ship->playerowner == me || allianceIsShipAlly(ship, me))
+        {
+            univFriendPos[univFriendCount++] = ship->posinfo.position;
+        }
+    }
+}
+
+static bool32 univNearFriend(Ship *ship, real32 limitSqr)
+{
+    sdword i;
+
+    for (i = 0; i < univFriendCount; i++)
+    {
+        vector d;
+
+        vecSub(d, ship->posinfo.position, univFriendPos[i]);
+        if (vecMagnitudeSquared(d) < limitSqr)
+        {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 /*-----------------------------------------------------------------------------
     Name        : univUpdateRenderList
     Description : updates the render list
@@ -7131,6 +7184,7 @@ void univUpdateRenderList()
 
     lookatposition = mrCamera->lookatpoint;
     eyeposition = mrCamera->eyeposition;
+    univGatherFriends();
 
     listRemoveAll(&universe.RenderList);
 
@@ -7168,7 +7222,7 @@ void univUpdateRenderList()
                 }
 
                 if ((distsqr < limit * limitScaleSqr) && !(obj->flags & SOF_Hide)
-                    && (distsqr < limit || !univFarShipUndetected((Ship *)obj)))
+                    && (!univFarShipUndetected((Ship *)obj) || univNearFriend((Ship *)obj, limit)))
                 {
                     vecSub(obj->cameraDistanceVector, eyeposition, obj->posinfo.position);
                     obj->cameraDistanceSquared = vecMagnitudeSquared(obj->cameraDistanceVector);
