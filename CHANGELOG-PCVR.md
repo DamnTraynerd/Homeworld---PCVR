@@ -2,9 +2,37 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.33.4"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.34"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.34 — every controller gets every command; change any button
+- **Layouts for Quest, Index, Vive and Windows Mixed Reality controllers.**
+  Until now everything beyond the basics (sensor view, attack, pause,
+  special ability, groups, guard) was laid out for the Steam Frame only;
+  on other controllers the sensor view couldn't be reached at all.
+  - Quest: left X sensor view, left Y attack, left menu game menu; right A
+    move, B cancel.
+  - Index: left A sensor view, left B attack; the left trackpad is a
+    four-way pad (up pause, down special ability, left next group, right
+    game menu); a firm squeeze of the right trackpad is guard.
+  - Vive wands: left trackpad click pauses (hold: focus), left grip
+    sensor view, left menu game menu; right trackpad orders, right menu
+    cancels.
+  - Windows Mixed Reality: left trackpad click sensor view, left grip
+    attack, left menu game menu; right trackpad orders, right menu cancels.
+  - Steam Frame: unchanged.
+- **Change any button in SteamVR.** Settings -> Controllers -> Manage
+  Controller Bindings -> Homeworld. Every command is listed by what it
+  does ("Sensor view", "Special ability", "Cancel / back / skip cutscene /
+  game menu"...), and the buttons that do one thing - pause, special
+  ability, groups, sensor view, attack, guard - now work from either hand,
+  wherever you put them.
+- **The Help tab and the controller cards show your real buttons**, read
+  back from SteamVR and updated within a few seconds of a change, with
+  "not bound" where a command has no button. The Help tab ends with how to
+  change them.
+- homeworld-log.txt lists which button each command is on.
 
 ## 0.33.4 — hyperspace window, cutscene detail
 - **Ships come through the hyperspace window properly again.** Arriving

@@ -411,6 +411,7 @@ typedef struct {
     sdword       boxCount;
     bool32       prevViewMode;
     bool32       frameExtension;    /* XR_VALVE_frame_controller_interaction on */
+    bool32       dpadExtension;     /* XR_EXT_dpad_binding on */
     bool32       pauseOnDpad;       /* the pause action is bound this session */
     bool32       prevPause;
     bool32       prevUndo;
@@ -921,20 +922,26 @@ static bool32 vrInitLoader(void)
 }
 
 #define VR_FRAME_EXTENSION "XR_VALVE_frame_controller_interaction"
+#define VR_DPAD_EXTENSION  "XR_EXT_dpad_binding"
+#define VR_BINDMOD_EXTENSION "XR_KHR_binding_modification"  /* d-pad needs it */
 
 static bool32 vrCreateInstance(void)
 {
     XrInstanceCreateInfo createInfo;
-    static char const* extensions[2] = {
+    static char const* extensions[4] = {
         XR_KHR_OPENGL_ENABLE_EXTENSION_NAME,
+        NULL,
+        NULL,
         NULL,
     };
     uint32_t extensionCount = 1;
     XrSystemGetInfo systemInfo;
 
-    /* Steam Frame controllers have their own layout (a d-pad on the left
-       controller, A/B/X/Y on the right); without this extension SteamVR
-       presents them as Touch controllers. Optional. */
+    /* Optional extensions:
+       - Steam Frame controllers have their own layout (a d-pad on the left
+         controller, A/B/X/Y on the right); without it SteamVR presents them
+         as Touch controllers.
+       - D-pad binding lets the Valve Index trackpad act as four buttons. */
     {
         XrExtensionProperties props[64];
         uint32_t count = 0, i;
@@ -946,6 +953,8 @@ static bool32 vrCreateInstance(void)
         }
         if (XR_SUCCEEDED(xrEnumerateInstanceExtensionProperties(NULL, 64, &count, props)))
         {
+            bool32 dpad = FALSE, bindMod = FALSE;
+
             for (i = 0; i < count && i < 64; i++)
             {
                 if (strcmp(props[i].extensionName, VR_FRAME_EXTENSION) == 0)
@@ -954,6 +963,21 @@ static bool32 vrCreateInstance(void)
                     vr.frameExtension = TRUE;
                     SDL_Log("VR: Steam Frame controller layout available");
                 }
+                else if (strcmp(props[i].extensionName, VR_DPAD_EXTENSION) == 0)
+                {
+                    dpad = TRUE;
+                }
+                else if (strcmp(props[i].extensionName, VR_BINDMOD_EXTENSION) == 0)
+                {
+                    bindMod = TRUE;
+                }
+            }
+            if (dpad && bindMod)
+            {
+                extensions[extensionCount++] = VR_BINDMOD_EXTENSION;
+                extensions[extensionCount++] = VR_DPAD_EXTENSION;
+                vr.dpadExtension = TRUE;
+                SDL_Log("VR: trackpad d-pad binding available");
             }
         }
     }
@@ -967,14 +991,17 @@ static bool32 vrCreateInstance(void)
     createInfo.enabledExtensionCount = extensionCount;
     createInfo.enabledExtensionNames = extensions;
 
-    if (vr.frameExtension
+    if (extensionCount > 1
         && XR_FAILED(xrCreateInstance(&createInfo, &vr.instance)))
     {
-        SDL_Log("VR: instance with the Steam Frame layout refused; retrying without");
+        SDL_Log("VR: instance with optional controller extensions refused; retrying without");
         vr.frameExtension = FALSE;
+        vr.dpadExtension = FALSE;
+        extensionCount = 1;
         createInfo.enabledExtensionCount = 1;
+        vr.instance = XR_NULL_HANDLE;
     }
-    if (!vr.frameExtension)
+    if (extensionCount == 1)
     {
         VR_CHECK("xrCreateInstance", xrCreateInstance(&createInfo, &vr.instance));
     }
@@ -1301,16 +1328,69 @@ static void vrConfigureColorSpace(void)
     Touch controller input: aim ray + trigger/buttons, mapped onto the
     virtual screen as mouse input.
 ----------------------------------------------------------------------------*/
+/* PC VR 0.34: per-controller default layouts. These are only SteamVR's
+   starting point - players can rebind every action in SteamVR (Settings ->
+   Controllers -> Manage Controller Bindings), and the tablet's Help tab and
+   controller cards read back whatever is actually bound. */
+struct vrprofilebinding { XrAction* action; char const* path; };
+
+#define VR_COMMON_BINDINGS(trigger)                                         \
+    { &vr.aimAction,        "/user/hand/left/input/aim/pose" },             \
+    { &vr.aimAction,        "/user/hand/right/input/aim/pose" },            \
+    { &vr.selectAction,     "/user/hand/left/input/" trigger },             \
+    { &vr.selectAction,     "/user/hand/right/input/" trigger },            \
+    { &vr.gripPoseAction,   "/user/hand/left/input/grip/pose" },            \
+    { &vr.gripPoseAction,   "/user/hand/right/input/grip/pose" },           \
+    { &vr.hapticAction,     "/user/hand/left/output/haptic" },              \
+    { &vr.hapticAction,     "/user/hand/right/output/haptic" }
+
+static bool32 vrSuggestProfile(char const* profile,
+                               struct vrprofilebinding const* list, uword count)
+{
+    XrActionSuggestedBinding bindings[48];
+    XrInteractionProfileSuggestedBinding suggested;
+    uword j;
+
+    if (count > sizeof(bindings) / sizeof(bindings[0]))
+    {
+        SDL_Log("VR: %u bindings for %s exceeds capacity", (unsigned)count, profile);
+        return FALSE;
+    }
+    for (j = 0; j < count; j++)
+    {
+        bindings[j].action = *list[j].action;
+        if (XR_FAILED(xrStringToPath(vr.instance, list[j].path, &bindings[j].binding)))
+        {
+            SDL_Log("VR: bad binding path %s", list[j].path);
+            return FALSE;
+        }
+    }
+    memset(&suggested, 0, sizeof(suggested));
+    suggested.type = XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING;
+    if (XR_FAILED(xrStringToPath(vr.instance, profile, &suggested.interactionProfile)))
+    {
+        return FALSE;
+    }
+    suggested.countSuggestedBindings = (uint32_t)count;
+    suggested.suggestedBindings = bindings;
+    if (XR_FAILED(xrSuggestInteractionProfileBindings(vr.instance, &suggested)))
+    {
+        SDL_Log("VR: bindings for %s rejected", profile);
+        return FALSE;
+    }
+    SDL_Log("VR: bindings for %s suggested (%u)", profile, (unsigned)count);
+    return TRUE;
+}
+
 static bool32 vrCreateActions(void)
 {
     XrActionSetCreateInfo setInfo;
     XrActionCreateInfo actionInfo;
-    XrActionSuggestedBinding bindings[32];
     XrInteractionProfileSuggestedBinding suggested;
     XrSessionActionSetsAttachInfo attachInfo;
     XrActionSpaceCreateInfo spaceInfo;
     XrPath profilePath;
-    uword i, bindingCount;
+    uword i;
 
     xrStringToPath(vr.instance, "/user/hand/left", &vr.handPath[VR_HAND_LEFT]);
     xrStringToPath(vr.instance, "/user/hand/right", &vr.handPath[VR_HAND_RIGHT]);
@@ -1333,23 +1413,23 @@ static bool32 vrCreateActions(void)
 
     actionInfo.actionType = XR_ACTION_TYPE_BOOLEAN_INPUT;
     strcpy(actionInfo.actionName, "select");
-    strcpy(actionInfo.localizedActionName, "Select");
+    strcpy(actionInfo.localizedActionName, "Select / laser trigger");
     VR_CHECK("xrCreateAction select", xrCreateAction(vr.actionSet, &actionInfo, &vr.selectAction));
 
     strcpy(actionInfo.actionName, "context_menu");
-    strcpy(actionInfo.localizedActionName, "Context menu");
+    strcpy(actionInfo.localizedActionName, "Move / smart order");
     VR_CHECK("xrCreateAction context", xrCreateAction(vr.actionSet, &actionInfo, &vr.contextAction));
 
     strcpy(actionInfo.actionName, "back");
-    strcpy(actionInfo.localizedActionName, "Back");
+    strcpy(actionInfo.localizedActionName, "Cancel / back / skip cutscene / game menu");
     VR_CHECK("xrCreateAction back", xrCreateAction(vr.actionSet, &actionInfo, &vr.backAction));
 
     strcpy(actionInfo.actionName, "stick_click");
-    strcpy(actionInfo.localizedActionName, "Stick click");
+    strcpy(actionInfo.localizedActionName, "Stick click: follow, focus (left tap: pause)");
     VR_CHECK("xrCreateAction stick_click", xrCreateAction(vr.actionSet, &actionInfo, &vr.stickClickAction));
 
     strcpy(actionInfo.actionName, "grip");
-    strcpy(actionInfo.localizedActionName, "Grip");
+    strcpy(actionInfo.localizedActionName, "Add to selection (right hand, hold)");
     VR_CHECK("xrCreateAction grip", xrCreateAction(vr.actionSet, &actionInfo, &vr.gripAction));
 
     strcpy(actionInfo.actionName, "pause");
@@ -1357,11 +1437,11 @@ static bool32 vrCreateActions(void)
     VR_CHECK("xrCreateAction pause", xrCreateAction(vr.actionSet, &actionInfo, &vr.pauseAction));
 
     strcpy(actionInfo.actionName, "undo");
-    strcpy(actionInfo.localizedActionName, "Undo");
+    strcpy(actionInfo.localizedActionName, "Special ability");
     VR_CHECK("xrCreateAction undo", xrCreateAction(vr.actionSet, &actionInfo, &vr.undoAction));
 
     strcpy(actionInfo.actionName, "view_mode");
-    strcpy(actionInfo.localizedActionName, "Normal / sensor view");
+    strcpy(actionInfo.localizedActionName, "Sensor view");
     VR_CHECK("xrCreateAction view_mode", xrCreateAction(vr.actionSet, &actionInfo, &vr.viewModeAction));
 
     strcpy(actionInfo.actionName, "attack");
@@ -1378,7 +1458,7 @@ static bool32 vrCreateActions(void)
 
     actionInfo.actionType = XR_ACTION_TYPE_VECTOR2F_INPUT;
     strcpy(actionInfo.actionName, "thumbstick");
-    strcpy(actionInfo.localizedActionName, "Thumbstick");
+    strcpy(actionInfo.localizedActionName, "Thumbstick: move, turn, zoom");
     VR_CHECK("xrCreateAction thumbstick", xrCreateAction(vr.actionSet, &actionInfo, &vr.stickAction));
 
     actionInfo.actionType = XR_ACTION_TYPE_POSE_INPUT;
@@ -1391,98 +1471,85 @@ static bool32 vrCreateActions(void)
     strcpy(actionInfo.localizedActionName, "Haptic feedback");
     VR_CHECK("xrCreateAction haptic", xrCreateAction(vr.actionSet, &actionInfo, &vr.hapticAction));
 
+    /* Quest / Touch: right A orders, B cancels; left X sensor view, left Y
+       attack, left menu the game menu. Required: every runtime knows it. */
     {
-        struct { XrAction action; char const* path; } layout[] = {
-            { vr.aimAction,        "/user/hand/left/input/aim/pose" },
-            { vr.aimAction,        "/user/hand/right/input/aim/pose" },
-            { vr.selectAction,     "/user/hand/left/input/trigger/value" },
-            { vr.selectAction,     "/user/hand/right/input/trigger/value" },
-            { vr.contextAction,    "/user/hand/left/input/x/click" },
-            { vr.contextAction,    "/user/hand/right/input/a/click" },
-            { vr.backAction,       "/user/hand/left/input/y/click" },
-            { vr.backAction,       "/user/hand/right/input/b/click" },
-            { vr.stickAction,      "/user/hand/left/input/thumbstick" },
-            { vr.stickAction,      "/user/hand/right/input/thumbstick" },
-            { vr.stickClickAction, "/user/hand/left/input/thumbstick/click" },
-            { vr.stickClickAction, "/user/hand/right/input/thumbstick/click" },
-            { vr.gripAction,       "/user/hand/left/input/squeeze/value" },
-            { vr.gripAction,       "/user/hand/right/input/squeeze/value" },
-            { vr.gripPoseAction,   "/user/hand/left/input/grip/pose" },
-            { vr.gripPoseAction,   "/user/hand/right/input/grip/pose" },
-            { vr.hapticAction,     "/user/hand/left/output/haptic" },
-            { vr.hapticAction,     "/user/hand/right/output/haptic" },
+        static struct vrprofilebinding const touch[] = {
+            VR_COMMON_BINDINGS("trigger/value"),
+            { &vr.viewModeAction,   "/user/hand/left/input/x/click" },
+            { &vr.attackAction,     "/user/hand/left/input/y/click" },
+            { &vr.backAction,       "/user/hand/left/input/menu/click" },
+            { &vr.contextAction,    "/user/hand/right/input/a/click" },
+            { &vr.backAction,       "/user/hand/right/input/b/click" },
+            { &vr.stickAction,      "/user/hand/left/input/thumbstick" },
+            { &vr.stickAction,      "/user/hand/right/input/thumbstick" },
+            { &vr.stickClickAction, "/user/hand/left/input/thumbstick/click" },
+            { &vr.stickClickAction, "/user/hand/right/input/thumbstick/click" },
+            { &vr.gripAction,       "/user/hand/left/input/squeeze/value" },
+            { &vr.gripAction,       "/user/hand/right/input/squeeze/value" },
         };
-        /* Derive the count: it used to be the literal 18 written out in four
-           separate places, and a single stale copy makes
-           xrSuggestInteractionProfileBindings fail and every input die at
-           once. */
-        bindingCount = (uword)(sizeof(layout) / sizeof(layout[0]));
-        if (bindingCount > sizeof(bindings) / sizeof(bindings[0]))
+
+        if (!vrSuggestProfile("/interaction_profiles/oculus/touch_controller",
+                              touch, (uword)(sizeof(touch) / sizeof(touch[0]))))
         {
-            SDL_Log("VR: %u suggested bindings exceeds capacity %u",
-                    (unsigned)bindingCount,
-                    (unsigned)(sizeof(bindings) / sizeof(bindings[0])));
+            SDL_Log("VR: xrSuggestInteractionProfileBindings failed for Touch");
             return FALSE;
-        }
-        for (i = 0; i < bindingCount; i++)
-        {
-            bindings[i].action = layout[i].action;
-            xrStringToPath(vr.instance, layout[i].path, &bindings[i].binding);
         }
     }
 
-    xrStringToPath(vr.instance, "/interaction_profiles/oculus/touch_controller", &profilePath);
-    memset(&suggested, 0, sizeof(suggested));
-    suggested.type = XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING;
-    suggested.interactionProfile = profilePath;
-    suggested.countSuggestedBindings = bindingCount;
-    suggested.suggestedBindings = bindings;
-    VR_CHECK("xrSuggestInteractionProfileBindings",
-             xrSuggestInteractionProfileBindings(vr.instance, &suggested));
-
 #ifndef HW_VR_GL4ES
-    /* PC runtimes can remap Touch bindings onto other controllers, but an
-       explicit Index profile is more dependable. The layout is identical
-       except that the left hand's X/Y are A/B there. Optional: a runtime that
-       rejects it still has the Touch bindings above. */
+    /* Valve Index: as Touch, with the left trackpad as a four-way pad
+       (pause, special, groups, game menu) and a firm squeeze of the right
+       trackpad for guard. Without the d-pad extension a firm press of the
+       left trackpad is the game menu. */
     {
-        XrActionSuggestedBinding indexBindings[32];
-        uword j;
+        static struct vrprofilebinding const index[] = {
+            VR_COMMON_BINDINGS("trigger/value"),
+            { &vr.viewModeAction,   "/user/hand/left/input/a/click" },
+            { &vr.attackAction,     "/user/hand/left/input/b/click" },
+            { &vr.contextAction,    "/user/hand/right/input/a/click" },
+            { &vr.backAction,       "/user/hand/right/input/b/click" },
+            { &vr.stickAction,      "/user/hand/left/input/thumbstick" },
+            { &vr.stickAction,      "/user/hand/right/input/thumbstick" },
+            { &vr.stickClickAction, "/user/hand/left/input/thumbstick/click" },
+            { &vr.stickClickAction, "/user/hand/right/input/thumbstick/click" },
+            { &vr.gripAction,       "/user/hand/left/input/squeeze/value" },
+            { &vr.gripAction,       "/user/hand/right/input/squeeze/value" },
+            { &vr.guardAction,      "/user/hand/right/input/trackpad/force" },
+        };
+        static struct vrprofilebinding const indexDpad[] = {
+            { &vr.pauseAction,      "/user/hand/left/input/trackpad/dpad_up" },
+            { &vr.undoAction,       "/user/hand/left/input/trackpad/dpad_down" },
+            { &vr.groupsAction,     "/user/hand/left/input/trackpad/dpad_left" },
+            { &vr.backAction,       "/user/hand/left/input/trackpad/dpad_right" },
+        };
+        static struct vrprofilebinding const indexPress[] = {
+            { &vr.backAction,       "/user/hand/left/input/trackpad/force" },
+        };
+        struct vrprofilebinding list[40];
+        uword n = (uword)(sizeof(index) / sizeof(index[0])), k;
+        bool32 done = FALSE;
 
-        for (j = 0; j < bindingCount; j++)
+        memcpy(list, index, sizeof(index));
+        if (vr.dpadExtension)
         {
-            char path[128];
-            char const* src = NULL;
-            XrPath original = bindings[j].binding;
-            uint32_t len = 0;
-
-            indexBindings[j].action = bindings[j].action;
-            if (XR_FAILED(xrPathToString(vr.instance, original, sizeof(path), &len, path)))
+            for (k = 0; k < sizeof(indexDpad) / sizeof(indexDpad[0]); k++)
             {
-                indexBindings[j].binding = original;
-                continue;
+                list[n + k] = indexDpad[k];
             }
-            if (strcmp(path, "/user/hand/left/input/x/click") == 0)
-            {
-                src = "/user/hand/left/input/a/click";
-            }
-            else if (strcmp(path, "/user/hand/left/input/y/click") == 0)
-            {
-                src = "/user/hand/left/input/b/click";
-            }
-            if (src != NULL)
-            {
-                xrStringToPath(vr.instance, src, &indexBindings[j].binding);
-            }
-            else
-            {
-                indexBindings[j].binding = original;
-            }
+            done = vrSuggestProfile("/interaction_profiles/valve/index_controller",
+                                    list, n + k);
         }
-        xrStringToPath(vr.instance, "/interaction_profiles/valve/index_controller", &profilePath);
-        suggested.interactionProfile = profilePath;
-        suggested.suggestedBindings = indexBindings;
-        if (XR_FAILED(xrSuggestInteractionProfileBindings(vr.instance, &suggested)))
+        if (!done)
+        {
+            for (k = 0; k < sizeof(indexPress) / sizeof(indexPress[0]); k++)
+            {
+                list[n + k] = indexPress[k];
+            }
+            done = vrSuggestProfile("/interaction_profiles/valve/index_controller",
+                                    list, n + k);
+        }
+        if (!done)
         {
             SDL_Log("VR: Index bindings rejected; relying on Touch remapping");
         }
@@ -1495,56 +1562,38 @@ static bool32 vrCreateActions(void)
        runtime picks whichever profile matches the controllers in use, and
        logs which one it picked (see vrLogInteractionProfiles). */
     {
-        struct vrprofilebinding { XrAction* action; char const* path; };
+        /* Vive wands: trackpads steer, the left pad's click pauses (held:
+           focus), left grip the sensor view; the right pad orders. */
         static struct vrprofilebinding const vive[] = {
-            { &vr.aimAction,        "/user/hand/left/input/aim/pose" },
-            { &vr.aimAction,        "/user/hand/right/input/aim/pose" },
-            { &vr.selectAction,     "/user/hand/left/input/trigger/value" },
-            { &vr.selectAction,     "/user/hand/right/input/trigger/value" },
-            { &vr.contextAction,    "/user/hand/left/input/trackpad/click" },
-            { &vr.contextAction,    "/user/hand/right/input/trackpad/click" },
-            { &vr.backAction,       "/user/hand/left/input/menu/click" },
-            { &vr.backAction,       "/user/hand/right/input/menu/click" },
+            VR_COMMON_BINDINGS("trigger/value"),
             { &vr.stickAction,      "/user/hand/left/input/trackpad" },
             { &vr.stickAction,      "/user/hand/right/input/trackpad" },
-            { &vr.gripAction,       "/user/hand/left/input/squeeze/click" },
-            { &vr.gripAction,       "/user/hand/right/input/squeeze/click" },
-            { &vr.gripPoseAction,   "/user/hand/left/input/grip/pose" },
-            { &vr.gripPoseAction,   "/user/hand/right/input/grip/pose" },
-            { &vr.hapticAction,     "/user/hand/left/output/haptic" },
-            { &vr.hapticAction,     "/user/hand/right/output/haptic" },
-        };
-        static struct vrprofilebinding const wmr[] = {
-            { &vr.aimAction,        "/user/hand/left/input/aim/pose" },
-            { &vr.aimAction,        "/user/hand/right/input/aim/pose" },
-            { &vr.selectAction,     "/user/hand/left/input/trigger/value" },
-            { &vr.selectAction,     "/user/hand/right/input/trigger/value" },
-            { &vr.contextAction,    "/user/hand/left/input/trackpad/click" },
-            { &vr.contextAction,    "/user/hand/right/input/trackpad/click" },
+            { &vr.stickClickAction, "/user/hand/left/input/trackpad/click" },
+            { &vr.viewModeAction,   "/user/hand/left/input/squeeze/click" },
             { &vr.backAction,       "/user/hand/left/input/menu/click" },
+            { &vr.contextAction,    "/user/hand/right/input/trackpad/click" },
             { &vr.backAction,       "/user/hand/right/input/menu/click" },
+            { &vr.gripAction,       "/user/hand/right/input/squeeze/click" },
+        };
+        /* Windows Mixed Reality: sticks steer, the left trackpad is the
+           sensor view and the left grip attack; the right trackpad orders. */
+        static struct vrprofilebinding const wmr[] = {
+            VR_COMMON_BINDINGS("trigger/value"),
             { &vr.stickAction,      "/user/hand/left/input/thumbstick" },
             { &vr.stickAction,      "/user/hand/right/input/thumbstick" },
             { &vr.stickClickAction, "/user/hand/left/input/thumbstick/click" },
             { &vr.stickClickAction, "/user/hand/right/input/thumbstick/click" },
-            { &vr.gripAction,       "/user/hand/left/input/squeeze/click" },
+            { &vr.viewModeAction,   "/user/hand/left/input/trackpad/click" },
+            { &vr.attackAction,     "/user/hand/left/input/squeeze/click" },
+            { &vr.backAction,       "/user/hand/left/input/menu/click" },
+            { &vr.contextAction,    "/user/hand/right/input/trackpad/click" },
+            { &vr.backAction,       "/user/hand/right/input/menu/click" },
             { &vr.gripAction,       "/user/hand/right/input/squeeze/click" },
-            { &vr.gripPoseAction,   "/user/hand/left/input/grip/pose" },
-            { &vr.gripPoseAction,   "/user/hand/right/input/grip/pose" },
-            { &vr.hapticAction,     "/user/hand/left/output/haptic" },
-            { &vr.hapticAction,     "/user/hand/right/output/haptic" },
         };
         static struct vrprofilebinding const simple[] = {
-            { &vr.aimAction,        "/user/hand/left/input/aim/pose" },
-            { &vr.aimAction,        "/user/hand/right/input/aim/pose" },
-            { &vr.selectAction,     "/user/hand/left/input/select/click" },
-            { &vr.selectAction,     "/user/hand/right/input/select/click" },
+            VR_COMMON_BINDINGS("select/click"),
             { &vr.backAction,       "/user/hand/left/input/menu/click" },
             { &vr.backAction,       "/user/hand/right/input/menu/click" },
-            { &vr.gripPoseAction,   "/user/hand/left/input/grip/pose" },
-            { &vr.gripPoseAction,   "/user/hand/right/input/grip/pose" },
-            { &vr.hapticAction,     "/user/hand/left/output/haptic" },
-            { &vr.hapticAction,     "/user/hand/right/output/haptic" },
         };
         struct { char const* profile; struct vrprofilebinding const* list; uword count; } extra[] = {
             { "/interaction_profiles/htc/vive_controller", vive,
@@ -1596,6 +1645,8 @@ static bool32 vrCreateActions(void)
             }
             xrStringToPath(vr.instance, "/interaction_profiles/valve/frame_controller_valve",
                            &profilePath);
+            memset(&suggested, 0, sizeof(suggested));
+            suggested.type = XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING;
             suggested.interactionProfile = profilePath;
             suggested.suggestedBindings = list;
             /* PC VR 0.20: guard on the right shoulder button. The exact input
@@ -1669,21 +1720,7 @@ frameBindingsDone:
 
         for (e = 0; e < sizeof(extra) / sizeof(extra[0]); e++)
         {
-            XrActionSuggestedBinding list[32];
-
-            for (j = 0; j < extra[e].count; j++)
-            {
-                list[j].action = *extra[e].list[j].action;
-                xrStringToPath(vr.instance, extra[e].list[j].path, &list[j].binding);
-            }
-            xrStringToPath(vr.instance, extra[e].profile, &profilePath);
-            suggested.interactionProfile = profilePath;
-            suggested.countSuggestedBindings = extra[e].count;
-            suggested.suggestedBindings = list;
-            if (XR_FAILED(xrSuggestInteractionProfileBindings(vr.instance, &suggested)))
-            {
-                SDL_Log("VR: bindings for %s rejected", extra[e].profile);
-            }
+            vrSuggestProfile(extra[e].profile, extra[e].list, extra[e].count);
         }
     }
 #endif
@@ -1978,9 +2015,20 @@ static void vrTestInputRead(void)
 /* Test aid (PC VR 0.28): when the file named by HW_VR_TEST_CARDDUMP
    exists, the tablet as just drawn (at its full card resolution) is written
    next to it as <name>-<tab>.ppm, and the trigger removed. */
+static void vrTestDumpCardTo(vrcard const* card, char const* env, sdword tag,
+                             bool32 consume);
+
 static void vrTestDumpCard(vrcard const* card)
 {
-    char const* trigger = getenv("HW_VR_TEST_CARDDUMP");
+    vrTestDumpCardTo(card, "HW_VR_TEST_CARDDUMP", (sdword)vr.tabletTab, TRUE);
+}
+
+/* PC VR 0.34: HW_VR_TEST_KEYDUMP does the same for the two controller
+   cards (tags 100 left, 101 right) */
+static void vrTestDumpCardTo(vrcard const* card, char const* env, sdword tag,
+                             bool32 consume)
+{
+    char const* trigger = getenv(env);
     char out[600];
     FILE* file;
     unsigned char* pixels;
@@ -1992,14 +2040,17 @@ static void vrTestDumpCard(vrcard const* card)
         return;
     }
     fclose(file);
-    remove(trigger);
+    if (consume)
+    {
+        remove(trigger);
+    }
     pixels = (unsigned char*)malloc((size_t)w * h * 4);
     if (pixels == NULL)
     {
         return;
     }
     glReadPixels(0, vh - h, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-    snprintf(out, sizeof(out), "%s-%d.ppm", trigger, (int)vr.tabletTab);
+    snprintf(out, sizeof(out), "%s-%d.ppm", trigger, (int)tag);
     if ((file = fopen(out, "wb")) != NULL)
     {
         fprintf(file, "P6\n%d %d\n255\n", (int)w, (int)h);
@@ -3556,6 +3607,21 @@ static void vrCardRow(sdword x, sdword y, sdword width, char const* label,
    very run fontPrintN then prints, so the break cannot disagree with the
    glyphs. A word longer than the width degrades to one character per line
    rather than looping. */
+/* PC VR 0.34: fontPrintN's font-page path (the one the cards use) ignores
+   its length and prints the whole string, so print a copy instead */
+static void vrPrintN(sdword x, sdword y, color c, char const* text, sdword n)
+{
+    char line[256];
+
+    if (n > (sdword)sizeof(line) - 1)
+    {
+        n = (sdword)sizeof(line) - 1;
+    }
+    memcpy(line, text, (size_t)n);
+    line[n] = '\0';
+    fontPrint(x, y, c, line);
+}
+
 static sdword vrCardWrapped(sdword x, sdword y, sdword width,
                             sdword lineHeight, color c, char const* text,
                             sdword maxY)
@@ -3583,7 +3649,7 @@ static sdword vrCardWrapped(sdword x, sdword y, sdword width,
                 }
             }
         }
-        fontPrintN(x, y, c, (char*)text + start, fit);
+        vrPrintN(x, y, c, text + start, fit);
         y += lineHeight;
         start += fit;
         while (start < len && text[start] == ' ')
@@ -3594,52 +3660,421 @@ static sdword vrCardWrapped(sdword x, sdword y, sdword width,
     return y;
 }
 
+/* PC VR 0.34: the buttons each action is really bound to, read back from
+   the runtime (SteamVR's binding screen may have changed any of them), so
+   the Help tab and the controller cards never describe a button the player
+   no longer has. Refreshed when the controllers change and every few
+   seconds, which also catches edits made in the SteamVR dashboard while the
+   game runs. */
+enum
+{
+    VR_BIND_SELECT, VR_BIND_CONTEXT, VR_BIND_BACK, VR_BIND_STICKCLICK,
+    VR_BIND_GRIP, VR_BIND_PAUSE, VR_BIND_SPECIAL, VR_BIND_VIEW,
+    VR_BIND_ATTACK, VR_BIND_GUARD, VR_BIND_GROUPS, VR_BIND_STICK,
+    VR_BIND_COUNT
+};
+#define VR_BIND_NAME 48
+
+static struct
+{
+    char   name[VR_BIND_COUNT][VR_HAND_COUNT][VR_BIND_NAME];
+    Uint32 nextMs;
+    bool32 dirty;
+} vrBind = { {{{0}}}, 0, TRUE };
+
+static XrAction vrBindActionOf(sdword b)
+{
+    switch (b)
+    {
+        case VR_BIND_SELECT:     return vr.selectAction;
+        case VR_BIND_CONTEXT:    return vr.contextAction;
+        case VR_BIND_BACK:       return vr.backAction;
+        case VR_BIND_STICKCLICK: return vr.stickClickAction;
+        case VR_BIND_GRIP:       return vr.gripAction;
+        case VR_BIND_PAUSE:      return vr.pauseAction;
+        case VR_BIND_SPECIAL:    return vr.undoAction;
+        case VR_BIND_VIEW:       return vr.viewModeAction;
+        case VR_BIND_ATTACK:     return vr.attackAction;
+        case VR_BIND_GUARD:      return vr.guardAction;
+        case VR_BIND_GROUPS:     return vr.groupsAction;
+        case VR_BIND_STICK:      return vr.stickAction;
+        default:                 return XR_NULL_HANDLE;
+    }
+}
+
+/* "A Button" -> "A": the card has room for a short name, and which hand it
+   is on is shown separately */
+static void vrBindTidy(char* name)
+{
+    static char const* const drop[] = { " Button", " button" };
+    uword d;
+
+    for (d = 0; d < sizeof(drop) / sizeof(drop[0]); d++)
+    {
+        char* at = strstr(name, drop[d]);
+
+        if (at != NULL && at != name)
+        {
+            memmove(at, at + strlen(drop[d]), strlen(at + strlen(drop[d])) + 1);
+        }
+    }
+}
+
+/* The default layouts (vrCreateActions), by controller, as names */
+static bool32 vrBindDefaults(char const* profile,
+                             char out[VR_BIND_COUNT][VR_HAND_COUNT][VR_BIND_NAME])
+{
+    typedef char const* vrbindtable[VR_BIND_COUNT][VR_HAND_COUNT];
+    /* select, move, back, stick click, add, pause, special, sensor view,
+       attack, guard, groups, stick */
+    static vrbindtable const touch = {
+        { "Trigger", "Trigger" }, { "", "A" }, { "Menu", "B" },
+        { "Thumbstick click", "Thumbstick click" }, { "Grip", "Grip" }, { "", "" },
+        { "", "" }, { "X", "" }, { "Y", "" }, { "", "" }, { "", "" },
+        { "Thumbstick", "Thumbstick" },
+    };
+    static vrbindtable const index = {
+        { "Trigger", "Trigger" }, { "", "A" }, { "Trackpad Right", "B" },
+        { "Thumbstick click", "Thumbstick click" }, { "Grip", "Grip" }, { "Trackpad Up", "" },
+        { "Trackpad Down", "" }, { "A", "" }, { "B", "" }, { "", "Trackpad squeeze" },
+        { "Trackpad Left", "" }, { "Thumbstick", "Thumbstick" },
+    };
+    static vrbindtable const indexPress = {
+        { "Trigger", "Trigger" }, { "", "A" }, { "Trackpad squeeze", "B" },
+        { "Thumbstick click", "Thumbstick click" }, { "Grip", "Grip" }, { "", "" },
+        { "", "" }, { "A", "" }, { "B", "" }, { "", "Trackpad squeeze" },
+        { "", "" }, { "Thumbstick", "Thumbstick" },
+    };
+    static vrbindtable const frame = {
+        { "Trigger", "Trigger" }, { "", "A" }, { "D-pad Right / View", "B" },
+        { "Thumbstick click", "Thumbstick click" }, { "Grip", "Grip" }, { "D-pad Up", "" },
+        { "D-pad Down", "" }, { "", "Y" }, { "", "X" }, { "", "Shoulder" },
+        { "D-pad Left", "" }, { "Thumbstick", "Thumbstick" },
+    };
+    static vrbindtable const vive = {
+        { "Trigger", "Trigger" }, { "", "Trackpad click" }, { "Menu", "Menu" },
+        { "Trackpad click", "" }, { "", "Grip" }, { "", "" },
+        { "", "" }, { "Grip", "" }, { "", "" }, { "", "" }, { "", "" },
+        { "Trackpad", "Trackpad" },
+    };
+    static vrbindtable const wmr = {
+        { "Trigger", "Trigger" }, { "", "Trackpad click" }, { "Menu", "Menu" },
+        { "Thumbstick click", "Thumbstick click" }, { "", "Grip" }, { "", "" },
+        { "", "" }, { "Trackpad click", "" }, { "Grip", "" }, { "", "" }, { "", "" },
+        { "Thumbstick", "Thumbstick" },
+    };
+    vrbindtable const* table = NULL;
+    sdword b;
+    uword hand;
+
+    if (strstr(profile, "frame") != NULL)              table = &frame;
+    else if (strstr(profile, "index") != NULL)         table = vr.dpadExtension ? &index : &indexPress;
+    else if (strstr(profile, "touch") != NULL)         table = &touch;
+    else if (strstr(profile, "vive") != NULL)          table = &vive;
+    else if (strstr(profile, "motion_controller") != NULL
+             || strstr(profile, "wmr") != NULL)        table = &wmr;
+    if (table == NULL)
+    {
+        return FALSE;
+    }
+    for (b = 0; b < VR_BIND_COUNT; b++)
+    {
+        for (hand = 0; hand < VR_HAND_COUNT; hand++)
+        {
+            strncpy(out[b][hand], (*table)[b][hand], VR_BIND_NAME - 1);
+            out[b][hand][VR_BIND_NAME - 1] = '\0';
+        }
+    }
+    return TRUE;
+}
+
+static void vrBindRefresh(void)
+{
+    /* one action per frame, so a slow runtime query never costs a frame */
+    static char fresh[VR_BIND_COUNT][VR_HAND_COUNT][VR_BIND_NAME];
+    static sdword cursor = -1;
+    Uint32 now = SDL_GetTicks();
+    sdword b;
+
+    if (vr.session == XR_NULL_HANDLE)
+    {
+        return;
+    }
+    if (vrBind.dirty)
+    {
+        vrBind.dirty = FALSE;
+        cursor = 0;                                 /* (re)start a sweep */
+    }
+    else if (cursor < 0)
+    {
+        if ((sdword)(now - vrBind.nextMs) < 0)
+        {
+            return;
+        }
+        cursor = 0;
+    }
+    /* test aid: HW_VR_TEST_BINDS=touch|index|frame|vive|wmr stands in for
+       the names a real runtime reports (the simulator has no controllers) */
+    if (vrTest.active && getenv("HW_VR_TEST_BINDS") != NULL)
+    {
+        cursor = -1;
+        vrBind.nextMs = now + 3000u;
+        vrBindDefaults(getenv("HW_VR_TEST_BINDS"), vrBind.name);
+        return;
+    }
+    b = cursor;
+    {
+        XrBoundSourcesForActionEnumerateInfo info;
+        XrPath sources[16];
+        uint32_t count = 0, k;
+        uword hand;
+
+        for (hand = 0; hand < VR_HAND_COUNT; hand++)
+        {
+            fresh[b][hand][0] = '\0';
+        }
+        memset(&info, 0, sizeof(info));
+        info.type = XR_TYPE_BOUND_SOURCES_FOR_ACTION_ENUMERATE_INFO;
+        info.action = vrBindActionOf(b);
+        if (info.action == XR_NULL_HANDLE
+            || XR_FAILED(xrEnumerateBoundSourcesForAction(vr.session, &info, 16, &count, sources)))
+        {
+            count = 0;
+        }
+        for (k = 0; k < count && k < 16; k++)
+        {
+            char path[XR_MAX_PATH_LENGTH];
+            char label[VR_BIND_NAME];
+            uint32_t len = 0;
+            XrInputSourceLocalizedNameGetInfo nameInfo;
+            char* slot;
+
+            path[0] = '\0';
+            if (XR_FAILED(xrPathToString(vr.instance, sources[k], sizeof(path), &len, path)))
+            {
+                continue;
+            }
+            if (strncmp(path, "/user/hand/left/", 16) == 0)
+            {
+                hand = VR_HAND_LEFT;
+            }
+            else if (strncmp(path, "/user/hand/right/", 17) == 0)
+            {
+                hand = VR_HAND_RIGHT;
+            }
+            else
+            {
+                continue;
+            }
+            memset(&nameInfo, 0, sizeof(nameInfo));
+            nameInfo.type = XR_TYPE_INPUT_SOURCE_LOCALIZED_NAME_GET_INFO;
+            nameInfo.sourcePath = sources[k];
+            nameInfo.whichComponents = XR_INPUT_SOURCE_LOCALIZED_NAME_COMPONENT_BIT;
+            label[0] = '\0';
+            if (XR_FAILED(xrGetInputSourceLocalizedName(vr.session, &nameInfo,
+                                                        sizeof(label), &len, label))
+                || label[0] == '\0')
+            {
+                /* no name from the runtime: the last part of the path */
+                char const* tail = strstr(path, "/input/");
+
+                strncpy(label, tail != NULL ? tail + 7 : path, sizeof(label) - 1);
+                label[sizeof(label) - 1] = '\0';
+            }
+            vrBindTidy(label);
+            if (b == VR_BIND_STICKCLICK && strstr(label, "lick") == NULL
+                && strstr(label, "ress") == NULL && strlen(label) + 7 < sizeof(label))
+            {
+                strcat(label, " click");            /* not the stick itself */
+            }
+            slot = fresh[b][hand];
+            {
+                /* the same control twice (e.g. click and value): skip */
+                char padded[VR_BIND_NAME + 8], want[VR_BIND_NAME + 8];
+
+                snprintf(padded, sizeof(padded), " / %s / ", slot);
+                snprintf(want, sizeof(want), " / %s / ", label);
+                if (strstr(padded, want) != NULL)
+                {
+                    continue;
+                }
+            }
+            if (slot[0] != '\0' && strlen(slot) + 3 + strlen(label) < VR_BIND_NAME)
+            {
+                strcat(slot, " / ");
+                strcat(slot, label);
+            }
+            else if (slot[0] == '\0')
+            {
+                strncpy(slot, label, VR_BIND_NAME - 1);
+                slot[VR_BIND_NAME - 1] = '\0';
+            }
+        }
+    }
+    if (++cursor < VR_BIND_COUNT)
+    {
+        return;
+    }
+    cursor = -1;
+    vrBind.nextMs = now + 3000u;
+    {
+        /* A runtime that binds the controllers but can't say to what (the
+           OpenXR calls are optional in practice): show the default layout
+           for the controller in use rather than "not bound" everywhere. */
+        static char const zero[VR_BIND_COUNT][VR_HAND_COUNT][VR_BIND_NAME];
+
+        if (memcmp(fresh, zero, sizeof(fresh)) == 0)
+        {
+            XrInteractionProfileState state;
+            char profile[XR_MAX_PATH_LENGTH];
+            uint32_t len = 0;
+            uword hand;
+
+            for (hand = 0; hand < VR_HAND_COUNT; hand++)
+            {
+                memset(&state, 0, sizeof(state));
+                state.type = XR_TYPE_INTERACTION_PROFILE_STATE;
+                profile[0] = '\0';
+                if (XR_SUCCEEDED(xrGetCurrentInteractionProfile(vr.session, vr.handPath[hand], &state))
+                    && state.interactionProfile != XR_NULL_PATH
+                    && XR_SUCCEEDED(xrPathToString(vr.instance, state.interactionProfile,
+                                                   sizeof(profile), &len, profile))
+                    && vrBindDefaults(profile, fresh))
+                {
+                    break;
+                }
+            }
+        }
+    }
+    if (memcmp(fresh, vrBind.name, sizeof(fresh)) != 0)
+    {
+        static char const* const what[VR_BIND_COUNT] = {
+            "select", "move", "back", "stick click", "add", "pause", "special",
+            "sensor view", "attack", "guard", "groups", "stick"
+        };
+
+        memcpy(vrBind.name, fresh, sizeof(fresh));
+        for (b = 0; b < VR_BIND_COUNT; b++)
+        {
+            SDL_Log("VR: %-11s left [%s] right [%s]", what[b],
+                    vrBind.name[b][VR_HAND_LEFT], vrBind.name[b][VR_HAND_RIGHT]);
+        }
+    }
+}
+
+/* The bound name on one physical hand, or NULL when nothing is bound there */
+static char const* vrBindOn(sdword b, uword hand)
+{
+    return vrBind.name[b][hand][0] != '\0' ? vrBind.name[b][hand] : NULL;
+}
+
+/* Every bound button for an action, "L Y" or "L Menu, R B"; "Tablet" when
+   the player has left it unbound (callers show that as "not bound") */
+static char const* vrBindText(sdword b, char* out, size_t size)
+{
+    static char const* const prefix[VR_HAND_COUNT] = { "L ", "R " };
+    uword hand;
+
+    out[0] = '\0';
+    for (hand = 0; hand < VR_HAND_COUNT; hand++)
+    {
+        char const* name = vrBindOn(b, hand);
+
+        if (name == NULL)
+        {
+            continue;
+        }
+        if (out[0] != '\0')
+        {
+            strncat(out, ", ", size - strlen(out) - 1);
+        }
+        strncat(out, prefix[hand], size - strlen(out) - 1);
+        {
+            /* on both hands: the first button of each, to fit the row */
+            bool32 both = vrBindOn(b, VR_HAND_LEFT) != NULL && vrBindOn(b, VR_HAND_RIGHT) != NULL;
+            char const* slash = both ? strstr(name, " / ") : NULL;
+            size_t n = slash != NULL ? (size_t)(slash - name) : strlen(name);
+            size_t room = size - strlen(out) - 1;
+
+            strncat(out, name, n < room ? n : room);
+        }
+    }
+    if (out[0] == '\0')
+    {
+        strncpy(out, "Tablet", size - 1);
+        out[size - 1] = '\0';
+    }
+    return out;
+}
+
+/* One physical hand only: "R Trigger"; "-" when not on that hand */
+static char const* vrBindHandText(sdword b, uword hand, char* out, size_t size)
+{
+    char const* name = vrBindOn(b, hand);
+
+    snprintf(out, size, "%s%s", name != NULL ? (hand == VR_HAND_LEFT ? "L " : "R ") : "",
+             name != NULL ? name : "-");
+    return out;
+}
+
+/* fontPrint clipped to a width, so a long button name cannot run into the
+   description beside it */
+static void vrPrintFit(sdword x, sdword y, color c, char const* text, sdword width)
+{
+    sdword n = (sdword)strlen(text);
+
+    while (n > 1 && fontWidthN((char*)text, n) > width)
+    {
+        n--;
+    }
+    vrPrintN(x, y, c, text, n);
+}
+
 static bool32 vrActionBound(XrAction action, uword hand);
 
 static void vrCardDrawControls(vrcard const* card, sdword top)
 {
-    bool32 frameX = vrActionBound(vr.attackAction, VR_HAND_RIGHT);
-    char const* attackKey = frameX ? "X" : "Tap B";
-    char const* attackHold = frameX ? "Hold X, drag" : "Hold B, drag";
-    /* Grouped by hand rather than by verb. Which hand does what is the one
-       thing the scheme rests on, so the card teaches that first and the rest
-       follows from it. Everything is spelled out: someone reading this has a
-       controller in each hand and no patience for abbreviations. */
-    char const* rows[][2] = {
-        {"RIGHT HAND  points",   NULL},
-        {"Trigger on a ship",    "select it"},
-        {"Trigger twice",        "all of that type"},
-        {"Hold trigger, drag",   "select box (green)"},
-        {"Hold grip + select",   "add to selection"},
-        {"Shoulder on own ship", "guard it (drag: guard box)"},
-        {"Trigger on enemy",     "attack it"},
-        {attackKey,              "attack what you point at"},
-        {attackHold,             "attack box (red)"},
-        {"A, aim, A",           "move there (or hold A)"},
-        {"  stick up/down",      "higher / lower"},
-        {"B",                    "cancel / back / skip cutscene"},
-        {"Stick left/right",     "turn"},
-        {"Stick up/down",        "zoom"},
-        {"Click stick",          "follow the selection (orbit)"},
-        {vr.pauseOnDpad ? "Y" : "", vr.pauseOnDpad ? "sensor view" : NULL},
-        {"",                     NULL},
-        {"LEFT HAND  commands",  NULL},
-        {"Trigger",              "follow what it points at"},
-        {"Hold trigger, drag",   "focus on a box (yellow)"},
-        {"Stick",                "glide across the map"},
-        {"  laser on a ship",    "stick up/down zooms to it"},
-        {"Click stick", vr.pauseOnDpad ? "focus on selection" : "pause (hold: focus)"},
-        {vr.pauseOnDpad ? "D-pad up" : "", vr.pauseOnDpad ? "pause / resume" : NULL},
-        {vr.pauseOnDpad ? "D-pad down" : "", vr.pauseOnDpad ? "special ability" : NULL},
-        {vr.pauseOnDpad ? "D-pad left" : "", vr.pauseOnDpad ? "next group (hold: warships)" : NULL},
-        {vr.pauseOnDpad ? "D-pad right / View" : "Y", "game menu"},
+    /* PC VR 0.34: every key named here is read back from the runtime, so a
+       player who rebinds in SteamVR sees their own buttons. POINT is the
+       laser hand (right, or left in left-handed mode), VIEW the other one;
+       ALL lists every hand the action is on. */
+    enum { ALL = -1, POINT = -2, VIEW = -3, PHYS_LEFT = VR_HAND_LEFT,
+           PHYS_RIGHT = VR_HAND_RIGHT, HEAD = -4, GAP = -5 };
+    struct { sdword b; sdword hand; char const* suffix; char const* what; } rows[] = {
+        { 0, HEAD, NULL, "SELECT AND ORDER" },
+        { VR_BIND_SELECT,     POINT, "",       "on a ship: select (twice: all)" },
+        { VR_BIND_SELECT,     POINT, " drag",  "select box (green)" },
+        { VR_BIND_GRIP,       POINT, " hold",  "+ select: add to selection" },
+        { VR_BIND_CONTEXT,    ALL,   "",       "move: tap, aim, tap" },
+        { VR_BIND_ATTACK,     ALL,   "",       "attack (hold: attack box)" },
+        { VR_BIND_GUARD,      ALL,   "",       "on own ship: guard (hold: box)" },
+        { VR_BIND_SPECIAL,    ALL,   "",       "special ability" },
+        { VR_BIND_GROUPS,     ALL,   "",       "next group (hold: warships)" },
+        { VR_BIND_BACK,       ALL,   "",       "cancel / back / skip cutscene" },
+        { 0, GAP, NULL, NULL },
+        { 0, HEAD, NULL, "VIEW" },
+        { VR_BIND_STICK,      POINT, "",       "turn / zoom" },
+        { VR_BIND_STICK,      VIEW,  "",       "glide (laser on ship: zoom)" },
+        { VR_BIND_SELECT,     VIEW,  "",       "follow what it points at" },
+        { VR_BIND_SELECT,     VIEW,  " drag",  "focus box (yellow)" },
+        { VR_BIND_STICKCLICK, POINT, "",       "follow the selection" },
+        { VR_BIND_STICKCLICK, VIEW,  "",       NULL },
+        { VR_BIND_PAUSE,      ALL,   "",       "pause / resume" },
+        { VR_BIND_VIEW,       ALL,   "",       "sensor view" },
+        { VR_BIND_BACK,       PHYS_LEFT, "",   "game menu" },
+        { 0, GAP, NULL, NULL },
+        { 0, HEAD, NULL, "CHANGE BUTTONS" },
     };
     sdword const count = (sdword)(sizeof(rows) / sizeof(rows[0]));
     color const heading = colRGB(120, 230, 255);
     color const label = colRGB(210, 225, 235);
     color const value = colRGB(255, 205, 110);
+    color const dim = colRGB(130, 145, 155);
     sdword lineHeight = fontHeight("Ay");
     sdword inner = 10;
+    sdword keyW = 124;
+    sdword width = card->winWidth - inner * 2;
+    sdword bottom = card->winHeight - inner;
     sdword y = top + 2;
     sdword i;
 
@@ -3647,41 +4082,85 @@ static void vrCardDrawControls(vrcard const* card, sdword top)
     {
         lineHeight = 12;
     }
-    for (i = 0; i < count && y + lineHeight < card->winHeight - inner; i++)
+    for (i = 0; i < count && y + lineHeight < bottom; i++)
     {
-        /* the tail of this list is how the user escapes a manager, so a
-           silent overflow is not acceptable: say so once and loudly */
-        if (i + 1 == count && !vr.cardOverflowLogged)
+        char key[96];
+        char const* what = rows[i].what;
+        sdword hand = rows[i].hand;
+        bool32 bound;
+
+        if (hand == HEAD)
         {
-            vr.cardOverflowLogged = TRUE;
-            SDL_Log("VR: controls card fits all %d rows (lineHeight=%d y=%d "
-                    "of %d)", (int)count, (int)lineHeight, (int)y,
-                    (int)card->winHeight);
+            fontPrint(inner, y, heading, (char*)what);
+            y += lineHeight;
+            continue;
         }
-        if (rows[i][1] == NULL)
+        if (hand == GAP)
         {
-            if (rows[i][0][0] != '\0')
+            y += lineHeight / 2;
+            continue;
+        }
+        if (hand == POINT)
+        {
+            hand = (sdword)vrPhys(VR_HAND_RIGHT);
+        }
+        else if (hand == VIEW)
+        {
+            hand = (sdword)vrPhys(VR_HAND_LEFT);
+        }
+        if (hand == ALL)
+        {
+            vrBindText(rows[i].b, key, sizeof(key));
+            bound = strcmp(key, "Tablet") != 0;
+        }
+        else
+        {
+            bound = vrBindOn(rows[i].b, (uword)hand) != NULL;
+            vrBindHandText(rows[i].b, (uword)hand, key, sizeof(key));
+        }
+        if (rows[i].b == VR_BIND_STICKCLICK && what == NULL)
+        {
+            what = vr.pauseOnDpad ? "focus on selection" : "pause (hold: focus)";
+        }
+        if (!bound)
+        {
+            if (rows[i].b == VR_BIND_PAUSE)
             {
-                fontPrint(inner, y, heading, (char*)rows[i][0]);
-                y += lineHeight;
+                continue;                       /* the stick click pauses */
+            }
+            if (rows[i].b == VR_BIND_ATTACK && vrBindOn(VR_BIND_BACK, VR_HAND_RIGHT) != NULL)
+            {
+                /* no attack button: right back attacks with nothing to cancel */
+                vrBindHandText(VR_BIND_BACK, VR_HAND_RIGHT, key, sizeof(key));
+                what = "nothing to cancel: attack";
+                bound = TRUE;
             }
             else
             {
-                y += lineHeight / 2;
+                strcpy(key, "not bound");
             }
-            continue;
         }
-        vrCardRow(inner, y, card->winWidth - inner * 2, rows[i][0], rows[i][1],
-                  label, value);
+        else if (rows[i].suffix != NULL && rows[i].suffix[0] != '\0')
+        {
+            strncat(key, rows[i].suffix, sizeof(key) - strlen(key) - 1);
+        }
+        vrPrintFit(inner, y, bound ? value : dim, key, keyW);
+        vrPrintFit(inner + keyW + 6, y, bound ? label : dim, what, width - keyW - 6);
         y += lineHeight;
+    }
+    if (i == count)
+    {
+        y = vrCardWrapped(inner, y, width, lineHeight, label,
+                          "SteamVR > Settings > Controllers > Manage Controller "
+                          "Bindings, then choose Homeworld. Any action can go on "
+                          "any button; this page updates to match.", bottom);
     }
     if (i < count && !vr.cardOverflowLogged)
     {
         vr.cardOverflowLogged = TRUE;
         SDL_Log("VR: controls card OVERFLOW: only %d of %d rows fit "
-                "(lineHeight=%d, need ~%d px, have %d) - raise "
-                "VR_CARD_CONTROLS_WIN_H", (int)i, (int)count, (int)lineHeight,
-                (int)(count * lineHeight + inner * 2), (int)card->winHeight);
+                "(lineHeight=%d, have %d)", (int)i, (int)count, (int)lineHeight,
+                (int)card->winHeight);
     }
 }
 
@@ -4833,113 +5312,76 @@ static bool32 vrUpdateShipList(XrTime time, bool32 triggerPressed, real32 stickY
 /* PC VR 0.13: the button map. A small card beside each controller with a
    drawing of its buttons and what each one does, shown when you turn the
    controller to look at it (or always, or never - Settings). */
-static void vrKeysButton(sdword x, sdword y, char const* glyph, bool32 round)
-{
-    rectangle r;
-
-    r.x0 = x - 11; r.y0 = y - 11; r.x1 = x + 11; r.y1 = y + 11;
-    if (round)
-    {
-        primCircleSolid2(x, y, 13, 16, colRGB(150, 210, 240));
-        primCircleSolid2(x, y, 11, 16, colRGB(30, 52, 72));
-    }
-    else
-    {
-        primRectSolid2(&r, colRGB(40, 70, 95));
-        primRectOutline2(&r, 1, colRGB(150, 210, 240));
-    }
-    fontPrint(x - fontWidth((char*)glyph) / 2, y - fontHeight((char*)glyph) / 2,
-              colRGB(255, 238, 165), (char*)glyph);
-}
-
-static void vrKeysLabel(sdword x, sdword y, char const* key, char const* what)
-{
-    fontPrint(x, y, colRGB(255, 205, 110), (char*)key);
-    fontPrint(x + 26, y, colRGB(215, 228, 238), (char*)what);
-}
-
 static void vrCardDrawKeys(vrcard const* card, uword hand)
 {
-    bool32 frame = vr.pauseOnDpad;                          //Steam Frame layout
-    sdword lh = fontHeight("Ay");
-    sdword cx = 46, cy = 96, lx = 104;
-    /* 'hand' is the physical controller; what its trigger, grip and stick do
-       depends on which hand plays the pointing role (PC VR 0.24) */
+    /* PC VR 0.34: a list of what is really bound on this controller, read
+       back from the runtime, rather than a drawing of one fixed layout.
+       'hand' is the physical controller; what its trigger, grip and stick do
+       depends on which hand plays the pointing role (PC VR 0.24). */
     bool32 pointer = vrPhys(hand) == VR_HAND_RIGHT;
-    sdword row = 6;
+    bool32 attackBound = vrBindOn(VR_BIND_ATTACK, VR_HAND_LEFT) != NULL
+                      || vrBindOn(VR_BIND_ATTACK, VR_HAND_RIGHT) != NULL;
+    struct { sdword b; char const* what; } rows[] = {
+        { VR_BIND_SELECT,     pointer ? "select (hold: box)" : "follow it (drag: focus box)" },
+        { VR_BIND_GRIP,       pointer ? "hold: add to selection" : NULL },
+        { VR_BIND_CONTEXT,    "move: tap, aim, tap" },
+        { VR_BIND_ATTACK,     "attack (hold: box)" },
+        { VR_BIND_GUARD,      "guard (hold: box)" },
+        { VR_BIND_SPECIAL,    "special ability" },
+        { VR_BIND_GROUPS,     "next group (hold: all)" },
+        { VR_BIND_VIEW,       "sensor view" },
+        { VR_BIND_PAUSE,      "pause / resume" },
+        { VR_BIND_BACK,       hand == VR_HAND_LEFT ? "game menu / cancel / skip"
+                              : attackBound ? "cancel / back / skip"
+                              : "cancel / skip (else attack)" },
+        { VR_BIND_STICK,      pointer ? "turn / zoom" : "glide (on a ship: zoom)" },
+        { VR_BIND_STICKCLICK, pointer ? "follow the selection"
+                              : vr.pauseOnDpad ? "focus on selection"
+                              : "pause (hold: focus)" },
+    };
+    sdword const count = (sdword)(sizeof(rows) / sizeof(rows[0]));
+    sdword lh = fontHeight("Ay");
+    sdword keyW = 118;
+    sdword x = 8, y = 6;
+    sdword bottom = VR_KEYS_WIN_H - 2;
+    sdword i, shown = 0;
 
     (void)card;
     if (lh <= 0)
     {
         lh = 12;
     }
-    fontPrint(8, row, colRGB(120, 230, 255),
+    fontPrint(x, y, colRGB(120, 230, 255),
               hand == VR_HAND_RIGHT ? "RIGHT HAND" : "LEFT HAND");
-    if (pointer)
     {
-        vrKeysLabel(lx, row, "Trg", "select (hold: box)");
-        vrKeysLabel(lx, row + lh + 4, "Grp", "hold: add to selection");
+        char const* hint = "change: SteamVR bindings";
+
+        fontPrint(VR_KEYS_WIN_W - 8 - fontWidth((char*)hint), y,
+                  colRGB(130, 145, 155), (char*)hint);
     }
-    else
+    y += lh + 4;
+    for (i = 0; i < count; i++)
     {
-        vrKeysLabel(lx, row, "Trg", "follow what it points at");
-        vrKeysLabel(lx, row + lh + 4, "", "drag: focus box");
-    }
-    if (hand == VR_HAND_RIGHT)
-    {
-        vrKeysLabel(lx, row + 2 * (lh + 4), "Shl", "guard (drag: guard box)");
-        if (frame)
+        char const* name = vrBindOn(rows[i].b, hand);
+
+        if (name == NULL || rows[i].what == NULL)
         {
-            vrKeysButton(cx, cy - 26, "Y", TRUE);
-            vrKeysButton(cx - 26, cy, "X", TRUE);
-            vrKeysButton(cx + 26, cy, "B", TRUE);
-            vrKeysButton(cx, cy + 26, "A", TRUE);
-            vrKeysLabel(lx, cy - 40, "Y", "sensor view");
-            vrKeysLabel(lx, cy - 40 + lh + 4, "X", "attack (hold: box)");
-            vrKeysLabel(lx, cy - 40 + 2 * (lh + 4), "B", "back / cancel / skip");
-            vrKeysLabel(lx, cy - 40 + 3 * (lh + 4), "A", "move: tap, aim, tap");
+            continue;
         }
-        else
+        if (y + lh > bottom)
         {
-            vrKeysButton(cx - 14, cy + 12, "A", TRUE);
-            vrKeysButton(cx + 14, cy - 12, "B", TRUE);
-            vrKeysLabel(lx, cy - 30, "A", "move: tap, aim, tap");
-            vrKeysLabel(lx, cy - 30 + lh + 4, "B", "back / cancel / skip");
-            vrKeysLabel(lx, cy - 30 + 2 * (lh + 4), "", "  nothing to cancel:");
-            vrKeysLabel(lx, cy - 30 + 3 * (lh + 4), "", "  attack (hold: box)");
+            fontPrint(x, y - 2, colRGB(130, 145, 155), "... more on the tablet's Help tab");
+            break;
         }
+        vrPrintFit(x, y, colRGB(255, 205, 110), name, keyW);
+        vrPrintFit(x + keyW + 6, y, colRGB(215, 228, 238), rows[i].what,
+                   VR_KEYS_WIN_W - 8 - (x + keyW + 6));
+        y += lh + 2;
+        shown++;
     }
-    else
+    if (shown == 0)
     {
-        if (frame)
-        {
-            vrKeysButton(cx, cy - 24, "^", FALSE);
-            vrKeysButton(cx - 24, cy, "<", FALSE);
-            vrKeysButton(cx + 24, cy, ">", FALSE);
-            vrKeysButton(cx, cy + 24, "v", FALSE);
-            vrKeysLabel(lx, cy - 34, "^", "pause / resume");
-            vrKeysLabel(lx, cy - 34 + lh + 4, "v", "special ability");
-            vrKeysLabel(lx, cy - 34 + 2 * (lh + 4), "<", "next group (hold: warships)");
-            vrKeysLabel(lx, cy - 34 + 3 * (lh + 4), ">", "game menu");
-        }
-        else
-        {
-            vrKeysButton(cx - 14, cy + 12, "X", TRUE);
-            vrKeysButton(cx + 14, cy - 12, "Y", TRUE);
-            vrKeysLabel(lx, cy - 24 + lh + 4, "Y", "game menu");
-        }
-    }
-    vrKeysButton(cx, 168, "S", TRUE);
-    if (pointer)
-    {
-        vrKeysLabel(lx, 150, "Stk", "turn / zoom");
-        vrKeysLabel(lx, 150 + lh + 4, "", "click: follow selection");
-    }
-    else
-    {
-        vrKeysLabel(lx, 150, "Stk", "glide (on a ship: zoom to it)");
-        vrKeysLabel(lx, 150 + lh + 4, "", frame ? "click: focus on selection"
-                                                : "click: pause (hold: focus)");
+        fontPrint(x, y, colRGB(215, 228, 238), "Nothing bound on this controller.");
     }
 }
 
@@ -5023,6 +5465,8 @@ static void vrCardRender(sdword index, uint32_t imageIndex)
     if (index == VR_CARD_KEYS_L || index == VR_CARD_KEYS_R)
     {
         vrCardDrawKeys(card, index == VR_CARD_KEYS_L ? VR_HAND_LEFT : VR_HAND_RIGHT);
+        vrTestDumpCardTo(card, "HW_VR_TEST_KEYDUMP", index == VR_CARD_KEYS_L ? 100 : 101,
+                         index == VR_CARD_KEYS_R);
     }
     else
     {
@@ -5321,6 +5765,32 @@ static bool32 vrActionBound(XrAction action, uword hand)
     state.type = XR_TYPE_ACTION_STATE_BOOLEAN;
     return XR_SUCCEEDED(xrGetActionStateBoolean(vr.session, &getInfo, &state))
            && state.isActive;
+}
+
+/* PC VR 0.34: single-purpose buttons (pause, special, groups, sensor view,
+   attack, guard) work from whichever hand the player bound them to.
+   *pressedHand (optional) gets the hand holding it, for haptics. */
+static bool32 vrActionPressedAny(XrAction action, uword* pressedHand)
+{
+    uword hand;
+
+    for (hand = 0; hand < VR_HAND_COUNT; hand++)
+    {
+        if (vrActionPressedHand(action, hand))
+        {
+            if (pressedHand != NULL)
+            {
+                *pressedHand = hand;
+            }
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static bool32 vrActionBoundAny(XrAction action)
+{
+    return vrActionBound(action, VR_HAND_LEFT) || vrActionBound(action, VR_HAND_RIGHT);
 }
 
 static void vrActionStick(uword hand, real32* x, real32* y)
@@ -5661,6 +6131,7 @@ static void vrUpdateInput(XrTime time)
         }
     }
     vr.lastInputTime = time;
+    vrBindRefresh();
     for (hand = 0; hand < VR_HAND_COUNT; hand++)
     {
         grip[hand] = vrActionPressedHand(vr.gripAction, hand);
@@ -5691,19 +6162,20 @@ static void vrUpdateInput(XrTime time)
     /* Steam Frame left d-pad: up pauses, down undoes. Where nothing is
        bound to them (other controllers), pause stays on a left stick tap. */
     {
-        bool32 pause = vrActionPressedHand(vr.pauseAction, VR_HAND_LEFT);
-        bool32 undo = vrActionPressedHand(vr.undoAction, VR_HAND_LEFT);
-        bool32 bound = vrActionBound(vr.pauseAction, VR_HAND_LEFT);
+        uword pauseHand = VR_HAND_LEFT, undoHand = VR_HAND_LEFT;
+        bool32 pause = vrActionPressedAny(vr.pauseAction, &pauseHand);
+        bool32 undo = vrActionPressedAny(vr.undoAction, &undoHand);
+        bool32 bound = vrActionBoundAny(vr.pauseAction);
 
         if (bound != vr.pauseOnDpad)
         {
             vr.pauseOnDpad = bound;
-            SDL_Log("VR: pause is on %s", bound ? "d-pad up" : "a left stick tap");
+            SDL_Log("VR: pause is on %s", bound ? "its own button" : "a left stick tap");
         }
         if (pause && !vr.prevPause && vr.worldInteractive)
         {
             vrTogglePause();
-            vrHapticPulse(VR_HAND_LEFT, 0.30f, 26000000);
+            vrHapticPulse(pauseHand, 0.30f, 26000000);
         }
         /* PC VR 0.19: d-pad down is the selection's special ability
            (Homeworld's Z); undo stays on the tablet's Orders tab */
@@ -5714,9 +6186,9 @@ static void vrUpdateInput(XrTime time)
             vr.infoTitle = "Special ability";
             vr.infoGood = used > 0;
             vr.infoUntilMs = SDL_GetTicks() + (vrTest.active ? 30000u : 2200u);
-            vrHapticPulse(VR_HAND_LEFT, used > 0 ? 0.40f : 0.12f,
+            vrHapticPulse(undoHand, used > 0 ? 0.40f : 0.12f,
                           used > 0 ? 32000000 : 16000000);
-            SDL_Log("VR: special via d-pad down - %d ship(s): %s", (int)used, vr.infoText);
+            SDL_Log("VR: special ability button - %d ship(s): %s", (int)used, vr.infoText);
         }
         vr.prevPause = pause;
         vr.prevUndo = undo;
@@ -5726,7 +6198,8 @@ static void vrUpdateInput(XrTime time)
        groups (1, 2, 3 ... as Homeworld's number keys), hold selects every
        combat ship in view */
     {
-        bool32 groups = vrActionPressedHand(vr.groupsAction, VR_HAND_LEFT);
+        static uword groupsHand = VR_HAND_LEFT;
+        bool32 groups = vrActionPressedAny(vr.groupsAction, &groupsHand);
         bool32 usable = vr.worldInteractive && gameIsRunning
                      && !vrWorldManagerActive() && !vrWorldSensorsBriefing();
 
@@ -5741,7 +6214,7 @@ static void vrUpdateInput(XrTime time)
             bool32 done = vrWorldSelectCombat();
 
             vr.groupsHoldDone = TRUE;
-            vrHapticPulse(VR_HAND_LEFT, done ? 0.40f : 0.10f,
+            vrHapticPulse(groupsHand, done ? 0.40f : 0.10f,
                           done ? 35000000 : 14000000);
         }
         else if (!groups && vr.prevGroups && usable && !vr.groupsHoldDone)
@@ -5753,9 +6226,9 @@ static void vrUpdateInput(XrTime time)
             {
                 vr.lastGroup = next;
             }
-            vrHapticPulse(VR_HAND_LEFT, done ? 0.32f : 0.10f,
+            vrHapticPulse(groupsHand, done ? 0.32f : 0.10f,
                           done ? 26000000 : 14000000);
-            SDL_Log("VR: d-pad left -> group %d (%s)", (int)next,
+            SDL_Log("VR: groups button -> group %d (%s)", (int)next,
                     done ? "selected" : "no saved groups");
         }
         vr.prevGroups = groups;
@@ -5763,7 +6236,8 @@ static void vrUpdateInput(XrTime time)
 
     /* Steam Frame right Y: switch between the table and bridge views */
     {
-        bool32 viewMode = vrActionPressedHand(vr.viewModeAction, VR_HAND_RIGHT);
+        uword viewHand = VR_HAND_RIGHT;
+        bool32 viewMode = vrActionPressedAny(vr.viewModeAction, &viewHand);
 
         /* PC VR 0.10: right Y moves between the normal and sensor views */
         if (viewMode && !vr.prevViewMode && vr.worldInteractive && gameIsRunning
@@ -5773,8 +6247,8 @@ static void vrUpdateInput(XrTime time)
                         && vrWorldSensorsOverlayActive();
 
             vr.zoomLatched = TRUE;
-            vrHapticPulse(VR_HAND_RIGHT, 0.40f, 40000000);
-            SDL_Log("VR: right Y -> sensor view %s", open ? "on" : "off");
+            vrHapticPulse(viewHand, 0.40f, 40000000);
+            SDL_Log("VR: sensor view button -> %s", open ? "on" : "off");
         }
         vr.prevViewMode = viewMode;
     }
@@ -6824,7 +7298,7 @@ static void vrUpdateInput(XrTime time)
                 /* PC VR 0.11: on controllers without the Frame's right X,
                    B with nothing to cancel is the attack button: tap it on
                    an enemy, or hold it for the attack box */
-                if (!vrActionBound(vr.attackAction, VR_HAND_RIGHT)
+                if (!vrActionBoundAny(vr.attackAction)
                     && !managerActive && vr.attackGestureHand < 0
                     && vr.selectGestureHand < 0 && vr.contextGestureHand < 0)
                 {
@@ -6859,7 +7333,9 @@ static void vrUpdateInput(XrTime time)
        letting go attacks everything inside it. */
     if (vr.worldInteractive)
     {
-        bool32 attackDown = vrActionPressedHand(vr.attackAction, VR_HAND_RIGHT);
+        /* PC VR 0.34: the button may be on either hand (left Y on Touch);
+           the box always follows the right laser */
+        bool32 attackDown = vrActionPressedAny(vr.attackAction, NULL);
         bool32 held = attackDown || (vr.attackViaBack && back[VR_HAND_RIGHT]);
 
         if (attackDown && !vr.prevAttack && vr.attackGestureHand < 0
@@ -6918,7 +7394,7 @@ static void vrUpdateInput(XrTime time)
            it; dragged, a violet guard box - the selection guards every one of
            your ships inside it. */
         {
-            bool32 guardDown = vrActionPressedHand(vr.guardAction, VR_HAND_RIGHT);
+            bool32 guardDown = vrActionPressedAny(vr.guardAction, NULL);
 
             if (guardDown && !vr.prevGuard && !managerActive && !keysOpen
                 && vr.boxHand < 0 && vr.attackGestureHand < 0
@@ -9145,6 +9621,7 @@ static void vrPollEvents(void)
                 break;
             case XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED:
                 vrLogInteractionProfiles();
+                vrBind.dirty = TRUE;
                 break;
             case XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING:
                 vr.sessionRunning = FALSE;
