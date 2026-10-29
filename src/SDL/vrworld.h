@@ -206,6 +206,7 @@ bool32 vrWorldSensorsActive(void);
    the briefing runs. In VR the hands are steering nothing during one, so the
    beams and the controller gizmos are hidden until it finishes. */
 bool32 vrWorldSensorsBriefing(void);
+bool32 vrWorldPauseAllowed(void);
 
 /* Open the Sensors Manager, or close it when already open, so one control
    both enters and leaves. Returns TRUE when it is open afterwards. */

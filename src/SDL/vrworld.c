@@ -4032,6 +4032,22 @@ bool32 vrWorldSensorsActive(void)
     return smSensorsActive && !smZoomingIn && !smZoomingOut && !smFleetIntel;
 }
 
+/* PC VR 0.34.1: would the game take its pause key now? The same tests as
+   mainrgn's P key (and mrKeyPress before it): single player, input not
+   disabled by the mission, and allowed by the training. */
+bool32 vrWorldPauseAllowed(void)
+{
+    if (!gameIsRunning || multiPlayerGame || mrDisabled)
+    {
+        return FALSE;
+    }
+    if (tutorial == TUTORIAL_ONLY && !tutEnable.bPauseGame)
+    {
+        return FALSE;
+    }
+    return TRUE;
+}
+
 bool32 vrWorldSensorsBriefing(void)
 {
     return smFleetIntel && (smSensorsActive || smZoomingIn || smZoomingOut);

@@ -377,21 +377,21 @@ typedef struct {
     unsigned int blitFbo;
     XrActionSet  actionSet;
     XrAction     aimAction;
-    XrAction     selectAction;      /* trigger      -> left mouse button        */
-    XrAction     contextAction;     /* A/X          -> right mouse (chord: D)   */
-    XrAction     backAction;        /* B/Y          -> Escape      (chord: B)   */
-    XrAction     stickAction;       /* left stick   -> camera orbit (RMB drag)
-                                       right stick  -> zoom (mouse wheel)       */
-    XrAction     stickClickAction;  /* left click   -> M, right click -> Space
-                                       (chord left  -> R)                       */
-    XrAction     gripAction;        /* left grip    -> Shift, right grip = chord */
+    /* PC VR 0.34: the default buttons for each controller are in
+       vrCreateActions; players can rebind any of them in SteamVR. */
+    XrAction     selectAction;      /* trigger: select / click (both hands)     */
+    XrAction     contextAction;     /* move / smart order (right A)             */
+    XrAction     backAction;        /* cancel / back / skip / game menu         */
+    XrAction     stickAction;       /* right: turn and zoom, left: glide        */
+    XrAction     stickClickAction;  /* right: follow, left: pause (hold: focus) */
+    XrAction     gripAction;        /* right grip held: add to selection (Shift) */
     XrAction     gripPoseAction;
     XrAction     hapticAction;
-    XrAction     pauseAction;       /* Steam Frame: left d-pad up */
-    XrAction     undoAction;        /* Steam Frame: left d-pad down */
-    XrAction     viewModeAction;    /* Steam Frame: right Y - sensor view */
-    XrAction     attackAction;      /* Steam Frame: right X - attack / attack box */
-    XrAction     guardAction;       /* PC VR 0.20: Steam Frame right shoulder - guard */
+    XrAction     pauseAction;       /* pause / resume (either hand) */
+    XrAction     undoAction;        /* special ability (either hand) */
+    XrAction     viewModeAction;    /* sensor view (either hand) */
+    XrAction     attackAction;      /* attack / attack box (either hand) */
+    XrAction     guardAction;       /* guard / guard box (either hand) */
     bool32       guardActive;       /* shoulder held: guard tool */
     bool32       boxGuard;          /* the box is a guard box */
     bool32       prevGuard;
@@ -1472,7 +1472,8 @@ static bool32 vrCreateActions(void)
     VR_CHECK("xrCreateAction haptic", xrCreateAction(vr.actionSet, &actionInfo, &vr.hapticAction));
 
     /* Quest / Touch: right A orders, B cancels; left X sensor view, left Y
-       attack, left menu the game menu. Required: every runtime knows it. */
+       attack, left grip guard, left menu the game menu. Required: every
+       runtime knows it. */
     {
         static struct vrprofilebinding const touch[] = {
             VR_COMMON_BINDINGS("trigger/value"),
@@ -1487,6 +1488,7 @@ static bool32 vrCreateActions(void)
             { &vr.stickClickAction, "/user/hand/right/input/thumbstick/click" },
             { &vr.gripAction,       "/user/hand/left/input/squeeze/value" },
             { &vr.gripAction,       "/user/hand/right/input/squeeze/value" },
+            { &vr.guardAction,      "/user/hand/left/input/squeeze/value" },  /* 0.34.1 */
         };
 
         if (!vrSuggestProfile("/interaction_profiles/oculus/touch_controller",
@@ -1603,9 +1605,9 @@ static bool32 vrCreateActions(void)
             { "/interaction_profiles/khr/simple_controller", simple,
               (uword)(sizeof(simple) / sizeof(simple[0])) },
         };
-        /* Steam Frame (native layout). Left controller: d-pad up pauses,
-           d-pad down undoes, d-pad left held adds to the selection (left X
-           elsewhere), d-pad right or View opens the game menu (left Y). */
+        /* Steam Frame (native layout). Left d-pad: up pause, down special
+           ability, left next group, right (or View) game menu. Right: A
+           move, B cancel, X attack, Y sensor view, shoulder guard. */
         static struct vrprofilebinding const frame[] = {
             { &vr.aimAction,        "/user/hand/left/input/aim/pose" },
             { &vr.aimAction,        "/user/hand/right/input/aim/pose" },
@@ -3702,21 +3704,41 @@ static XrAction vrBindActionOf(sdword b)
     }
 }
 
-/* "A Button" -> "A": the card has room for a short name, and which hand it
-   is on is shown separately */
+/* "A Button" -> "A", "Left Index Controller Trigger" -> "Trigger": the
+   card has room for a short name, and which hand it is on is shown
+   separately. Runtimes differ in how much of the name they give, whatever
+   was asked for. */
 static void vrBindTidy(char* name)
 {
-    static char const* const drop[] = { " Button", " button" };
+    static char const* const drop[] = {
+        "Left Hand ", "Right Hand ", "Left ", "Right ",
+        "Valve Index Controller ", "Index Controller ", "Oculus Touch Controller ",
+        "Oculus Touch ", "Touch Controller ", "Vive Controller ", "HTC Vive ",
+        "Windows Mixed Reality Controller ", "Mixed Reality Controller ",
+        "Motion Controller ", "Steam Frame Controller ", "Frame Controller ",
+        "Controller ", " Button", " button",
+    };
     uword d;
+    char original[128];
 
+    strncpy(original, name, sizeof(original) - 1);
+    original[sizeof(original) - 1] = '\0';
     for (d = 0; d < sizeof(drop) / sizeof(drop[0]); d++)
     {
-        char* at = strstr(name, drop[d]);
+        char* at;
 
-        if (at != NULL && at != name)
+        while ((at = strstr(name, drop[d])) != NULL)
         {
             memmove(at, at + strlen(drop[d]), strlen(at + strlen(drop[d])) + 1);
         }
+    }
+    while (name[0] == ' ')
+    {
+        memmove(name, name + 1, strlen(name));
+    }
+    if (name[0] == '\0')
+    {
+        strcpy(name, original);             /* nothing left: keep it whole */
     }
 }
 
@@ -3730,7 +3752,7 @@ static bool32 vrBindDefaults(char const* profile,
     static vrbindtable const touch = {
         { "Trigger", "Trigger" }, { "", "A" }, { "Menu", "B" },
         { "Thumbstick click", "Thumbstick click" }, { "Grip", "Grip" }, { "", "" },
-        { "", "" }, { "X", "" }, { "Y", "" }, { "", "" }, { "", "" },
+        { "", "" }, { "X", "" }, { "Y", "" }, { "Grip", "" }, { "", "" },
         { "Thumbstick", "Thumbstick" },
     };
     static vrbindtable const index = {
@@ -3844,7 +3866,7 @@ static void vrBindRefresh(void)
         for (k = 0; k < count && k < 16; k++)
         {
             char path[XR_MAX_PATH_LENGTH];
-            char label[VR_BIND_NAME];
+            char label[128];
             uint32_t len = 0;
             XrInputSourceLocalizedNameGetInfo nameInfo;
             char* slot;
@@ -3890,7 +3912,7 @@ static void vrBindRefresh(void)
             slot = fresh[b][hand];
             {
                 /* the same control twice (e.g. click and value): skip */
-                char padded[VR_BIND_NAME + 8], want[VR_BIND_NAME + 8];
+                char padded[VR_BIND_NAME + 8], want[136];
 
                 snprintf(padded, sizeof(padded), " / %s / ", slot);
                 snprintf(want, sizeof(want), " / %s / ", label);
@@ -4134,6 +4156,14 @@ static void vrCardDrawControls(vrcard const* card, sdword top)
                 vrBindHandText(VR_BIND_BACK, VR_HAND_RIGHT, key, sizeof(key));
                 what = "nothing to cancel: attack";
                 bound = TRUE;
+            }
+            else if (rows[i].b == VR_BIND_SPECIAL)
+            {
+                strcpy(key, "Tablet: Orders");      /* 0.34.1: say where it is */
+            }
+            else if (rows[i].b == VR_BIND_GROUPS)
+            {
+                strcpy(key, "Tablet: Ships");
             }
             else
             {
@@ -6078,12 +6108,36 @@ static void vrUpdateSnapTurn(XrTime time, real32 rx, real32 deltaSeconds)
 /* The game's own pause (its P key), with orders allowed while paused - the
    point of pausing at a table is to plan. Single player only, as the game
    itself rules; the training only allows it once it has been taught. */
-static void vrTogglePause(void)
+/* PC VR 0.34.1: returns FALSE, with a note on the HUD, when the game
+   would ignore the key (mission start, cutscene, training) - the button used
+   to buzz as if it had worked. */
+static bool32 vrTogglePause(void)
 {
+    if (!vrWorldPauseAllowed())
+    {
+        vr.infoTitle = "Can't pause right now";
+        snprintf(vr.infoText, sizeof(vr.infoText), "%s",
+                 "Not allowed at this point in the mission");
+        vr.infoGood = FALSE;
+        vr.infoUntilMs = SDL_GetTicks() + (vrTest.active ? 30000u : 2200u);
+        SDL_Log("VR: pause refused - the game isn't accepting it now");
+        return FALSE;
+    }
     opPauseOrders = 1;
+    /* the game ignores P with Shift down, and Shift is held while the
+       add-to-selection grip is: lift it around the key */
+    if (vr.prevGripLeft)
+    {
+        vrPushKey(SDLK_LSHIFT, SDL_SCANCODE_LSHIFT, FALSE);
+    }
     vrPushKey(SDLK_p, SDL_SCANCODE_P, TRUE);
     vrPushKey(SDLK_p, SDL_SCANCODE_P, FALSE);
+    if (vr.prevGripLeft)
+    {
+        vrPushKey(SDLK_LSHIFT, SDL_SCANCODE_LSHIFT, TRUE);
+    }
     SDL_Log("VR: pause toggled (was %s)", universePause ? "paused" : "running");
+    return TRUE;
 }
 
 static void vrUpdateInput(XrTime time)
@@ -6174,8 +6228,9 @@ static void vrUpdateInput(XrTime time)
         }
         if (pause && !vr.prevPause && vr.worldInteractive)
         {
-            vrTogglePause();
-            vrHapticPulse(pauseHand, 0.30f, 26000000);
+            bool32 ok = vrTogglePause();
+
+            vrHapticPulse(pauseHand, ok ? 0.30f : 0.10f, ok ? 26000000 : 14000000);
         }
         /* PC VR 0.19: d-pad down is the selection's special ability
            (Homeworld's Z); undo stays on the tablet's Orders tab */
@@ -7607,8 +7662,9 @@ static void vrUpdateInput(XrTime time)
                 {
                     if (!vr.leftClickFired)
                     {
-                        vrTogglePause();
-                        vrHapticPulse(hand, 0.30f, 26000000);
+                        bool32 ok = vrTogglePause();
+
+                        vrHapticPulse(hand, ok ? 0.30f : 0.10f, ok ? 26000000 : 14000000);
                     }
                     vr.leftClickHeld = FALSE;
                 }

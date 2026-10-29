@@ -2,9 +2,23 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.34"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.34.1"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.34.1 — small fixes
+- **Pause says when it can't.** At the start of a mission and in parts of
+  the training the game ignores its pause key; the pause button used to
+  buzz as if it had worked. Now it gives a light buzz and the HUD says
+  "Can't pause right now".
+- **Pause works while holding the add-to-selection grip** (the game
+  ignored its pause key with Shift held).
+- **Quest: guard is on the left grip** by default (the grip was unused).
+- **Shorter button names** on the Help tab and controller cards when
+  SteamVR gives long ones ("Left Index Controller Trigger" -> "Trigger").
+- The Help tab points to the tablet for special ability (Orders tab) and
+  groups (Ships tab) when they have no button.
+- Code comments brought up to date with the new layouts.
 
 ## 0.34 — every controller gets every command; change any button
 - **Layouts for Quest, Index, Vive and Windows Mixed Reality controllers.**
