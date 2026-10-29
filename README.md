@@ -4,9 +4,10 @@
 > through SteamVR / OpenXR** — Steam Frame, Quest (via Link or Steam Link),
 > Index, Vive and Windows Mixed Reality.
 >
-> - **Download:** see [Releases](../../releases) — extract, add your own
->   Homeworld data files, run `homeworld.exe` with SteamVR open. The zip's
->   README.txt covers setup and every control.
+> - **Download:** see [Releases](../../releases).
+> - **Install:** [INSTALL-PCVR.md](INSTALL-PCVR.md) — SteamVR setup, which
+>   Homeworld files to copy, and troubleshooting. The zip's README.txt also
+>   covers every control.
 > - **What changed:** [CHANGELOG-PCVR.md](CHANGELOG-PCVR.md), newest first.
 > - **Problems:** open an issue with `homeworld-log.txt` (and
 >   `crash-report.txt` if there is one).
