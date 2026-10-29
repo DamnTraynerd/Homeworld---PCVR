@@ -1,3 +1,22 @@
+> ## This fork: Windows PC VR build (beta)
+>
+> The `pcvr` branch ports Homeworld: Unbound from the Quest to **Windows PC VR
+> through SteamVR / OpenXR** — Steam Frame, Quest (via Link or Steam Link),
+> Index, Vive and Windows Mixed Reality.
+>
+> - **Download:** see [Releases](../../releases) — extract, add your own
+>   Homeworld data files, run `homeworld.exe` with SteamVR open. The zip's
+>   README.txt covers setup and every control.
+> - **What changed:** [CHANGELOG-PCVR.md](CHANGELOG-PCVR.md), newest first.
+> - **Problems:** open an issue with `homeworld-log.txt` (and
+>   `crash-report.txt` if there is one).
+> - **Building:** cross-compiled for Windows with MinGW and Meson
+>   (`-Dvr=true`); see `meson_options.txt`.
+>
+> Unofficial and non-commercial, under Relic's Homeworld source licence
+> ([LICENSE.txt](LICENSE.txt)). Not endorsed by Relic, Gearbox, Sierra or Valve.
+> The original Quest port's description follows.
+
 # Homeworld: Unbound
 
 **[Homeworld] (1999) in room-scale VR, running natively on a Meta Quest 3.**
