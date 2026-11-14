@@ -1071,6 +1071,11 @@ FontShadowType fontShadowGet(void)
 ----------------------------------------------------------------------------*/
 sdword fontPrintN(sdword x, sdword y, color c, char *string, sdword maxCharacters)
 {
+    /* PC VR 0.35: the GL font-page path below ignored maxCharacters and drew
+       the whole rest of the string - multi-line cutscene text cards drew
+       every remaining line on each line, and text boxes (save names) ran
+       past their edge. Draw a copy cut to length instead. */
+    char shortened[512];
     charheader *character;
     real32 imageWidth, imageHeight; //, clipHeight = 0.0f;
     sdword clip = 0;
@@ -1119,8 +1124,16 @@ sdword fontPrintN(sdword x, sdword y, color c, char *string, sdword maxCharacter
         }
         saveType = fontCurrentShadowType;
         fontCurrentShadowType = FS_NONE;
-        fontPrintN(x + xOffset, y + yOffset, fontCurrentShadowColor, string, SDWORD_Max);
+        fontPrintN(x + xOffset, y + yOffset, fontCurrentShadowColor, string, maxCharacters);
         fontCurrentShadowType = saveType;
+    }
+
+    if (maxCharacters >= 0 && maxCharacters < (sdword)sizeof(shortened)
+        && memchr(string, '\0', (size_t)maxCharacters) == NULL)
+    {
+        memcpy(shortened, string, (size_t)maxCharacters);
+        shortened[maxCharacters] = '\0';
+        string = shortened;
     }
 
     //display the GL font-page version if we "should" and "can"

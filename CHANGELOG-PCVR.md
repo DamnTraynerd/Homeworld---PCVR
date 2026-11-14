@@ -2,9 +2,24 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.34.1"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.35"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.35 — same feel at any refresh rate, guard from the tablet, text fixes
+- **Panel glides take the same time at any refresh rate.** The tablet,
+  managers and HUD glided back into view at a speed tuned for the Quest's
+  72 Hz, so at 90-144 Hz they moved up to twice as fast. Hand finger
+  animation too. (The camera and move controls were already tuned on PC
+  and are unchanged.)
+- **Guard on the tablet.** Orders tab -> Guard, then point at a ship of
+  yours and pull the trigger (drag for a box). For controllers with no
+  guard button (Vive and WMR by default); B, a second tap or 15 seconds
+  unused cancels it. The Help tab points there when guard has no button.
+- **Text cut to length.** Text drawn with a length limit was drawn whole:
+  a multi-line cutscene text card could draw all its remaining lines on
+  each line, and typing a long name in a text box (save games) ran past
+  the box's edge. Fixed at the source.
 
 ## 0.34.1 — small fixes
 - **Pause says when it can't.** At the start of a mission and in parts of

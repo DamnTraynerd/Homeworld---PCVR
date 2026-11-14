@@ -98,7 +98,7 @@
 #define VR_MANAGER_LOST_COS      0.64f  /* >~50 deg off gaze: glide back    */
 #define VR_MANAGER_HOME_COS      0.985f /* settled in front again           */
 #define VR_MANAGER_PITCH_SIN     0.259f /* hold within 15 deg of eye level  */
-#define VR_MANAGER_FOLLOW_ALPHA  0.12f  /* ~0.3s glide at 72Hz             */
+#define VR_MANAGER_FOLLOW_ALPHA  0.12f  /* ~0.3s glide (72Hz frame fraction)*/
 #define VR_MANAGER_PENDING_FRAMES 200   /* escape hatch if never presentable*/
 
 /* Wrist cards: extra quad layers with content this file draws itself, rather
@@ -393,6 +393,9 @@ typedef struct {
     XrAction     attackAction;      /* attack / attack box (either hand) */
     XrAction     guardAction;       /* guard / guard box (either hand) */
     bool32       guardActive;       /* shoulder held: guard tool */
+    sdword       guardPick;         /* 0.35 tablet Guard: 1 wait for trigger
+                                       release, 2 next trigger guards */
+    Uint32       guardPickUntilMs;
     bool32       boxGuard;          /* the box is a guard box */
     bool32       prevGuard;
     bool32       attackViaBack;     /* other controllers: attack held on B */
@@ -1798,6 +1801,21 @@ static XrQuaternionf vrYawQuat(real32 yaw)
 /* Lazy-follow screen: stable in space while being read/clicked, and glides
    over when the user turns well away - so it can never be lost either. */
 
+/* PC VR 0.35: the panel glides were tuned as a fraction per frame at the
+   Quest's 72 Hz, so at 90-144 Hz they ran up to twice as fast. Scale a
+   72 Hz per-frame fraction to the headset's real refresh rate so the glide
+   takes the same time at any rate. */
+static real32 vrRateAlpha(real32 alpha72)
+{
+    real32 hz = vr.fpsTargetHz;
+
+    if (hz < 30.0f || hz > 360.0f)
+    {
+        return alpha72;                         /* rate not known yet */
+    }
+    return 1.0f - powf(1.0f - alpha72, 72.0f / hz);
+}
+
 static void vrNlerp(XrQuaternionf a, XrQuaternionf b, real32 t, XrQuaternionf* out)
 {
     real32 dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
@@ -2351,7 +2369,7 @@ static bool32 vrUpdateManagerPanel(XrTime displayTime)
         vrClampPitch(&desired, forward);
         if (vrManagerPoseAlong(head.pose.position, desired, &pose))
         {
-            real32 const alpha = VR_MANAGER_FOLLOW_ALPHA;
+            real32 const alpha = vrRateAlpha(VR_MANAGER_FOLLOW_ALPHA);
 
             vr.quadPose.position.x += (pose.position.x - vr.quadPose.position.x) * alpha;
             vr.quadPose.position.y += (pose.position.y - vr.quadPose.position.y) * alpha;
@@ -2685,7 +2703,7 @@ static void vrUpdateHudPanel(XrTime displayTime)
     {
         if (vrManagerPoseAlong(head.position, desired, &pose))
         {
-            real32 const alpha = 0.08f;
+            real32 const alpha = vrRateAlpha(0.08f);
 
             vr.quadPose.position.x += (pose.position.x - vr.quadPose.position.x) * alpha;
             vr.quadPose.position.y += (pose.position.y - vr.quadPose.position.y) * alpha;
@@ -2887,7 +2905,7 @@ static void vrUpdateScreenPose(XrTime displayTime)
     }
     if (vr.quadFollowing)
     {
-        real32 const alpha = 0.08f;                         //~0.4s glide at 72Hz
+        real32 const alpha = vrRateAlpha(0.08f);            //~0.4s glide at any rate
 
         vr.quadPose.position.x += (desired.position.x - vr.quadPose.position.x) * alpha;
         vr.quadPose.position.y += (desired.position.y - vr.quadPose.position.y) * alpha;
@@ -4160,10 +4178,18 @@ static void vrCardDrawControls(vrcard const* card, sdword top)
             else if (rows[i].b == VR_BIND_SPECIAL)
             {
                 strcpy(key, "Tablet: Orders");      /* 0.34.1: say where it is */
+                bound = TRUE;
             }
             else if (rows[i].b == VR_BIND_GROUPS)
             {
                 strcpy(key, "Tablet: Ships");
+                bound = TRUE;
+            }
+            else if (rows[i].b == VR_BIND_GUARD)
+            {
+                strcpy(key, "Tablet: Orders");      /* 0.35 */
+                what = "Guard, then trigger a ship";
+                bound = TRUE;
             }
             else
             {
@@ -4325,6 +4351,7 @@ typedef enum
     VR_LI_GROUP,            /* value = group number: select it (PC VR 0.29) */
     VR_LI_GROUP_SET,        /* PC VR 0.29: value = group number: assign the selection */
     VR_LI_TASKBAR,          /* PC VR 0.29: open / close the game's task bar */
+    VR_LI_GUARDPICK,        /* PC VR 0.35: guard from the tablet */
     VR_LI_TAB,              /* value = tab */
     VR_LI_SETTING_DOWN,     /* value = setting */
     VR_LI_SETTING_UP,
@@ -5002,11 +5029,11 @@ static void vrOrdersTabLayout(vrcard const* card, bool32 draw)
     static struct { vrworldcommand cmd; char const* label; } const tactics[3] = {
         { VRW_CMD_TACTIC_EVASIVE, "Evasive" }, { VRW_CMD_TACTIC_NEUTRAL, "Neutral" },
         { VRW_CMD_TACTIC_AGGRESSIVE, "Aggressive" } };
-    static struct { vrworldcommand cmd; char const* label; } const orders[7] = {
+    static struct { vrworldcommand cmd; char const* label; } const orders[8] = {
         { VRW_CMD_HALT, "Halt" }, { VRW_CMD_HARVEST, "Harvest" },
         { VRW_CMD_DOCK, "Dock" }, { VRW_CMD_SPECIAL, "Special" },
         { VRW_CMD_RETIRE, "Retire" }, { VRW_CMD_KAMIKAZE, "Kamikaze" },
-        { VRW_CMD_SCUTTLE, "Scuttle" } };
+        { VRW_CMD_SCUTTLE, "Scuttle" }, { VRW_CMD_NONE, "Guard" } };
     color const heading = colRGB(120, 230, 255);
     sdword y = VR_LIST_TOP + 4, i, w = card->winWidth - 12;
 
@@ -5032,14 +5059,38 @@ static void vrOrdersTabLayout(vrcard const* card, bool32 draw)
     y += 42;
     if (draw) fontPrint(8, y, heading, "SHIP ORDERS");
     y += 16;
-    for (i = 0; i < 7; i++)
+    for (i = 0; i < 8; i++)
     {
         sdword col = i < 4 ? i : i - 4;
-        sdword cols = i < 4 ? 4 : 3;
-        sdword x0 = 6 + col * (w / cols);
+        sdword x0 = 6 + col * (w / 4);
         sdword y0 = i < 4 ? y : y + 34;
 
-        vrOrdersButton(orders[i].cmd, orders[i].label, x0, y0, x0 + w / cols - 4, y0 + 30, draw);
+        if (i == 7)
+        {
+            /* PC VR 0.35: guard for controllers with no guard button - arms
+               the next right trigger as the guard tool */
+            bool32 enabled = vrWorldCommandEnabled(VRW_CMD_HALT, 0);
+            bool32 hover;
+            rectangle r;
+
+            vrListAdd(VR_LI_GUARDPICK, x0, y0, x0 + w / 4 - 4, y0 + 30, 0, NULL);
+            if (!draw)
+            {
+                continue;
+            }
+            hover = vr.listHover == vrListItemCount - 1;
+            r.x0 = x0; r.y0 = y0; r.x1 = x0 + w / 4 - 4; r.y1 = y0 + 30;
+            primRectSolid2(&r, vr.guardPick ? colRGB(40, 96, 130)
+                               : hover && enabled ? colRGB(30, 60, 80) : colRGB(18, 30, 42));
+            primRectOutline2(&r, 1, vr.guardPick ? colRGB(120, 214, 255)
+                                    : enabled ? colRGB(60, 100, 130) : colRGB(36, 50, 62));
+            fontPrint((r.x0 + r.x1) / 2 - fontWidth("Guard") / 2,
+                      (r.y0 + r.y1) / 2 - fontHeight("Ay") / 2,
+                      !enabled ? colRGB(90, 102, 112)
+                      : vr.guardPick ? colRGB(255, 238, 165) : colRGB(228, 238, 246), "Guard");
+            continue;
+        }
+        vrOrdersButton(orders[i].cmd, orders[i].label, x0, y0, x0 + w / 4 - 4, y0 + 30, draw);
     }
     y += 72;
     /* PC VR 0.16: the wheel is gone; Undo had no other home on controllers
@@ -5299,6 +5350,25 @@ static bool32 vrUpdateShipList(XrTime time, bool32 triggerPressed, real32 stickY
             break;
         case VR_LI_TASKBAR:                     /* PC VR 0.29 */
             tbForceTaskbar(!tbTaskBarActive);
+            changed = TRUE;
+            break;
+        case VR_LI_GUARDPICK:                   /* PC VR 0.35 */
+            if (vr.guardPick)
+            {
+                vr.guardPick = 0;               /* second tap: never mind */
+                vrWorldSetGuardTool(FALSE);
+            }
+            else if (vrWorldCommandEnabled(VRW_CMD_HALT, 0))
+            {
+                vr.guardPick = 1;
+                vr.guardPickUntilMs = SDL_GetTicks() + 15000u;
+                vrWorldSetGuardTool(TRUE);
+                vr.infoTitle = "Guard";
+                snprintf(vr.infoText, sizeof(vr.infoText), "%s",
+                         "Point at a ship of yours and pull the trigger (drag: box)");
+                vr.infoGood = TRUE;
+                vr.infoUntilMs = SDL_GetTicks() + 6000u;
+            }
             changed = TRUE;
             break;
         case VR_LI_TAB:
@@ -6894,6 +6964,11 @@ static void vrUpdateInput(XrTime time)
                         vr.selectGestureMode = VR_SELECT_PANEL;
                     }
                 }
+                else if (hand == VR_HAND_RIGHT && vr.guardPick == 2 && vr.worldInteractive)
+                {
+                    /* PC VR 0.35: armed from the tablet - the guard code
+                       below takes this press */
+                }
                 else if (vr.worldInteractive && !managerActive)
                 {
                     bool32 changed = FALSE;
@@ -7451,6 +7526,27 @@ static void vrUpdateInput(XrTime time)
         {
             bool32 guardDown = vrActionPressedAny(vr.guardAction, NULL);
 
+            /* PC VR 0.35: the tablet's Guard button arms the right trigger:
+               wait for the tap on the tablet to be let go, then the next
+               pull guards. B, a second tap or 15 s unused disarms it. */
+            if (vr.guardPick == 1 && !select[VR_HAND_RIGHT])
+            {
+                vr.guardPick = 2;
+            }
+            if (vr.guardPick && !vr.guardActive
+                && ((sdword)(SDL_GetTicks() - vr.guardPickUntilMs) > 0
+                    || back[VR_HAND_LEFT] || back[VR_HAND_RIGHT]
+                    || !vr.worldInteractive))
+            {
+                vr.guardPick = 0;
+                vrWorldSetGuardTool(FALSE);
+            }
+            if (vr.guardPick == 2 && select[VR_HAND_RIGHT]
+                && (vr.guardActive || !listOwnsRight))
+            {
+                guardDown = TRUE;
+            }
+
             if (guardDown && !vr.prevGuard && !managerActive && !keysOpen
                 && vr.boxHand < 0 && vr.attackGestureHand < 0
                 && vr.selectGestureHand != VR_HAND_RIGHT
@@ -7466,6 +7562,7 @@ static void vrUpdateInput(XrTime time)
             else if (vr.guardActive && vr.boxHand != VR_HAND_RIGHT)
             {
                 vr.guardActive = FALSE;                     //cancelled with B
+                vr.guardPick = 0;
                 vrWorldSetGuardTool(FALSE);
             }
             else if (vr.guardActive && guardDown)
@@ -7490,6 +7587,7 @@ static void vrUpdateInput(XrTime time)
                 vrBoxEnd();
                 vr.boxGuard = FALSE;
                 vr.guardActive = FALSE;
+                vr.guardPick = 0;
                 vrWorldSetGuardTool(FALSE);
                 vrHapticPulse(VR_HAND_RIGHT, done ? 0.46f : 0.10f,
                               done ? 38000000 : 14000000);
@@ -8911,8 +9009,8 @@ static void vrDrawHand(uword hand, uword eye)
     gripTarget = vr.handGrip[hand] ? 1.0f : 0.72f;          //round the handle
     if (eye == 0)
     {
-        vr.handCurlIndex[hand] += (indexTarget - vr.handCurlIndex[hand]) * 0.30f;
-        vr.handCurlGrip[hand] += (gripTarget - vr.handCurlGrip[hand]) * 0.30f;
+        vr.handCurlIndex[hand] += (indexTarget - vr.handCurlIndex[hand]) * vrRateAlpha(0.30f);
+        vr.handCurlGrip[hand] += (gripTarget - vr.handCurlGrip[hand]) * vrRateAlpha(0.30f);
     }
 
     /* palm: from the wrist forward to the knuckles, a little narrower at
