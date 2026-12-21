@@ -67,6 +67,8 @@ extern color selShipHealthGreen, selShipHealthYellow, selShipHealthRed;
 #include "Universe.h"
 #include "Vector.h"
 #include "mainrgn.h"
+#include "GamePick.h"
+#include "NIS.h"
 #include "Options.h"
 
 extern Camera *mrCamera;                                    //mainrgn.c
@@ -4045,6 +4047,36 @@ bool32 vrWorldPauseAllowed(void)
     {
         return FALSE;
     }
+    return TRUE;
+}
+
+/* PC VR 0.36: Homeworld's quick save (Shift+F6), for the tablet. The same
+   rule as its key - not while the mission has input disabled - and never in
+   a cutscene or a network game. */
+bool32 vrWorldQuickSaveAllowed(void)
+{
+    return gameIsRunning && !multiPlayerGame && !mrDisabled && !nisIsRunning;
+}
+
+bool32 vrWorldQuickSave(void)
+{
+    return vrWorldQuickSaveAllowed() && gpQuickSave();
+}
+
+/* PC VR 0.36: stop the battle because the player has gone - headset off, or
+   the SteamVR dashboard open. TRUE once it is paused; FALSE to ask again
+   (a cutscene, or the start of a mission, cannot be paused yet). */
+bool32 vrWorldPauseAway(void)
+{
+    if (universePause)
+    {
+        return TRUE;
+    }
+    if (!vrWorldPauseAllowed() || nisIsRunning)
+    {
+        return FALSE;
+    }
+    universePause = TRUE;
     return TRUE;
 }
 

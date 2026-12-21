@@ -2,9 +2,31 @@
 
 An unofficial Windows PC VR build of Homeworld: Unbound, built on Unbound 0.14.
 The version shows in the window title, at the bottom right of the main menu
-("Unbound 0.14 PCVR 0.35"), and in the log at start-up.
+("Unbound 0.14 PCVR 0.36"), and in the log at start-up.
 
 Every version is tagged `pcvr-<version>` in the source history.
+
+## 0.36 — pauses when you step away, quick save, left-handed fixes
+- **The game pauses when you open the SteamVR dashboard or take the headset
+  off.** The battle used to carry on without you. It stays paused until you
+  resume it; in a cutscene, or the first moments of a mission, it pauses as
+  soon as the game allows.
+- **Quick save on the tablet** (Orders tab). Homeworld's own quick save was
+  on the keyboard only (Shift+F6). It keeps one save, "Quick Save", under
+  Load Game. A quick save no longer un-pauses a paused game. The game still
+  saves by itself at the start of each mission.
+- **Left-handed mode on Quest, Vive and WMR controllers.** Quest: the left
+  grip was both "add to selection" and guard; guard is now on the right grip
+  when left-handed. Vive and WMR: add to selection had no button; it is the
+  right grip. Vive: the trackpad click pauses, as it does right-handed.
+- **The right game speed.** The game's clock was rounded, so everything,
+  cutscenes included, ran about 4% fast. It now runs at Homeworld's own
+  speed.
+- **A welcome card** the first time a new player reaches a battle: where the
+  tablet is, how to select, and that the Help tab lists every button.
+- **D-pad names** on the Help tab and controller cards keep their direction
+  ("D-Pad Left", where it could be cut to "D-Pad").
+- The PAUSED banner names your own pause button.
 
 ## 0.35 — same feel at any refresh rate, guard from the tablet, text fixes
 - **Panel glides take the same time at any refresh rate.** The tablet,

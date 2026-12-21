@@ -38,9 +38,10 @@ The build contains no game data — copy it from your own copy of Homeworld.
 3. For the movies between missions, also copy the whole **`Movies`** folder,
    so your game folder has `Movies\00_01.bik` … `Movies\16_17.bik`.
 
-**Demo campaign** (free): download `homeworld-demo-assets.zip` from the
-[Homeworld: Unbound releases](https://github.com/bearstonem/Homeworld/releases),
-extract its four files into your game folder and run `homeworld-demo.exe`.
+**Demo campaign** (free): download the
+[Gardens of Kadesh demo files](https://gitlab.com/gardens-of-kadesh/demo-assets)
+(the *Code* button → *zip*), copy everything inside its `assets` folder into
+your game folder and run `homeworld-demo.exe`.
 Don't mix the two: remove the demo files (especially `Update.big`) before
 playing the full game.
 

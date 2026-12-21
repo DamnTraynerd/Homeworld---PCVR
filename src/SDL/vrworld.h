@@ -207,6 +207,9 @@ bool32 vrWorldSensorsActive(void);
    beams and the controller gizmos are hidden until it finishes. */
 bool32 vrWorldSensorsBriefing(void);
 bool32 vrWorldPauseAllowed(void);
+bool32 vrWorldQuickSaveAllowed(void);
+bool32 vrWorldQuickSave(void);
+bool32 vrWorldPauseAway(void);
 
 /* Open the Sensors Manager, or close it when already open, so one control
    both enters and leaves. Returns TRUE when it is open afterwards. */

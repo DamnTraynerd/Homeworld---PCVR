@@ -62,6 +62,8 @@ typedef struct
     udword flags;               //control flags for this task
     udword ticks;               //ticks accumulated since last call
     udword ticksPerCall;        //period in ticks
+    double exactTicks;          //PC VR 0.36: the period in ticks, not rounded down
+    double partTicks;           //and what is left over since the last call
     taskfunction function;      //task handler entry point
     taskContext context;        //current line & other task-specific data
     char *name;                 //for debugging

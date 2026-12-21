@@ -632,9 +632,13 @@ bool32 gpQuickSave(void)
 
     strcpy(filename, path);
     strcat(filename, QuickSaveName);
-    gpSaveGivenGame(filename);
+    {
+        /* PC VR 0.36: say whether it worked, and leave a paused game paused */
+        bool32 saved = SaveGame(filename);
 
-    return TRUE;
+        clCommandMessage(strGetString(saved ? strQuickSave : strPatchUnableWriteFile));
+        return saved;
+    }
 }
 
 bool32 gpQuickLoad(void)

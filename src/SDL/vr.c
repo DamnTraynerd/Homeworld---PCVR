@@ -396,6 +396,10 @@ typedef struct {
     sdword       guardPick;         /* 0.35 tablet Guard: 1 wait for trigger
                                        release, 2 next trigger guards */
     Uint32       guardPickUntilMs;
+    bool32       awayPause;         /* 0.36 player gone: pause when possible */
+    bool32       welcomeDone;       /* 0.36 the first-run card has been read */
+    bool32       welcomeUp;         /* and is on the HUD now */
+    bool32       welcomeSwallow;    /* the pull that closed it, until released */
     bool32       boxGuard;          /* the box is a guard box */
     bool32       prevGuard;
     bool32       attackViaBack;     /* other controllers: attack held on B */
@@ -1917,6 +1921,7 @@ typedef struct {
     XrPosef pose[VR_HAND_COUNT];
     bool32 button[VR_HAND_COUNT][11];
     real32 stick[VR_HAND_COUNT][2];
+    real32 awaySeconds;
 } vrtestinput;
 
 static vrtestinput vrTest;
@@ -2018,6 +2023,15 @@ static void vrTestInputRead(void)
                 else if (strcmp(which, "store") == 0 && sscanf(line, "%*s %*s %f", &a) == 1)
                 {
                     vrWorldCommand(VRW_CMD_GROUP_STORE, (sdword)a);
+                }
+                else if (strcmp(which, "away") == 0 && sscanf(line, "%*s %*s %f", &a) == 1)
+                {
+                    vrTest.awaySeconds = a;             /* PC VR 0.36 */
+                }
+                else if (strcmp(which, "quicksave") == 0)
+                {
+                    SDL_Log("VR: test quick save -> %d (paused %d)",
+                            (int)vrWorldQuickSave(), (int)universePause);
                 }
             }
         }
@@ -3287,21 +3301,24 @@ static fonthandle vrCardFont(void);
 
 /* "PAUSED" across the top of the HUD while the game is paused, since nothing
    else in the headset would say so - the battle simply stops moving. */
+static void vrPauseKeyText(char* out, size_t size);
+
 static void vrDrawPausedBanner(void)
 {
     bool32 const wasPrimMode = primModeEnabled;
     fonthandle previousFont;
     rectangle r;
     char const* title = "PAUSED";
-    char const* hint = vr.pauseOnDpad
-                     ? "orders still work - d-pad up to resume"
-                     : "orders still work - left stick click to resume";
+    char key[96], hint[160];
     sdword cx = MAIN_WindowWidth / 2;
 
     if (!vr.worldInteractive || !universePause || vrWorldManagerActive())
     {
         return;
     }
+    /* PC VR 0.36: the player's own pause button, whatever it is */
+    vrPauseKeyText(key, sizeof(key));
+    snprintf(hint, sizeof(hint), "orders still work - %s to resume", key);
     static fonthandle bigFont = 0;
     sdword titleHeight;
 
@@ -3321,6 +3338,76 @@ static void vrDrawPausedBanner(void)
     fontMakeCurrent(vrCardFont());
     fontPrint(cx - fontWidth((char*)hint) / 2, r.y0 + titleHeight + 14,
               colRGB(210, 225, 235), (char*)hint);
+    fontMakeCurrent(previousFont);
+    if (!wasPrimMode)
+    {
+        primModeClear2();
+    }
+    glFlush();
+}
+
+/* PC VR 0.36: the first time a battle comes up, say where everything is -
+   a new player otherwise has no way to know the tablet exists. Once only
+   (vrsettings.cfg, welcomed=). */
+static void vrDrawWelcomeCard(void)
+{
+    static char const* const lines[] = {
+        "Your fleet is on the table in front of you.",
+        "",
+        "Raise your %s hand: it holds a tablet with your ships,",
+        "orders and settings. Its Help tab lists every button.",
+        "",
+        "Point at a ship with your %s hand and pull the trigger",
+        "to select it. The sticks move, turn and zoom the view.",
+    };
+    bool32 const wasPrimMode = primModeEnabled;
+    static fonthandle bigFont = 0;
+    fonthandle previousFont;
+    rectangle r;
+    sdword cx = MAIN_WindowWidth / 2, i, y, lh, th;
+    char const* title = "WELCOME, COMMANDER";
+    char const* close = "Pull a trigger to close";
+
+    if (vr.welcomeDone || !vr.worldInteractive || vrWorldManagerActive()
+        || vrWorldSensorsBriefing() || vrCinemaActive() || universePause)
+    {
+        vr.welcomeUp = FALSE;
+        return;
+    }
+    if (!vr.welcomeUp)
+    {
+        vr.welcomeUp = TRUE;
+        SDL_Log("VR: welcome card shown");
+    }
+    if (bigFont == 0)
+    {
+        bigFont = frFontRegister("Arial_b17.hff");
+    }
+    primModeSet2();
+    previousFont = fontMakeCurrent(bigFont != 0 ? bigFont : vrCardFont());
+    th = fontHeight("Ay");
+    fontMakeCurrent(vrCardFont());
+    lh = fontHeight("Ay") + 4;
+    r.x0 = cx - 230; r.x1 = cx + 230;
+    r.y0 = 110;
+    r.y1 = r.y0 + th + 24 + lh * (sdword)(sizeof(lines) / sizeof(lines[0]) + 2);
+    primRectSolid2(&r, colRGB(14, 22, 32));
+    primRectOutline2(&r, 2, colRGB(120, 230, 255));
+    fontMakeCurrent(bigFont != 0 ? bigFont : vrCardFont());
+    fontPrint(cx - fontWidth((char*)title) / 2, r.y0 + 8, colRGB(120, 230, 255), (char*)title);
+    fontMakeCurrent(vrCardFont());
+    y = r.y0 + th + 20;
+    for (i = 0; i < (sdword)(sizeof(lines) / sizeof(lines[0])); i++)
+    {
+        char text[160];
+
+        snprintf(text, sizeof(text), lines[i],
+                 (i < 4) == !vrLeftHanded ? "left" : "right");
+        fontPrint(cx - fontWidth(text) / 2, y, colRGB(210, 225, 235), text);
+        y += lh;
+    }
+    fontPrint(cx - fontWidth((char*)close) / 2, y + lh / 2, colRGB(255, 205, 110),
+              (char*)close);
     fontMakeCurrent(previousFont);
     if (!wasPrimMode)
     {
@@ -3728,26 +3815,42 @@ static XrAction vrBindActionOf(sdword b)
    was asked for. */
 static void vrBindTidy(char* name)
 {
+    /* the hand only at the front: "D-Pad Left Button" is a direction */
+    static char const* const hands[] = { "Left Hand ", "Right Hand ", "Left ", "Right " };
     static char const* const drop[] = {
-        "Left Hand ", "Right Hand ", "Left ", "Right ",
         "Valve Index Controller ", "Index Controller ", "Oculus Touch Controller ",
         "Oculus Touch ", "Touch Controller ", "Vive Controller ", "HTC Vive ",
         "Windows Mixed Reality Controller ", "Mixed Reality Controller ",
         "Motion Controller ", "Steam Frame Controller ", "Frame Controller ",
         "Controller ", " Button", " button",
     };
-    uword d;
+    uword d, pass;
     char original[128];
 
     strncpy(original, name, sizeof(original) - 1);
     original[sizeof(original) - 1] = '\0';
-    for (d = 0; d < sizeof(drop) / sizeof(drop[0]); d++)
+    for (pass = 0; pass < 2; pass++)            /* before and after the controller's name */
     {
-        char* at;
-
-        while ((at = strstr(name, drop[d])) != NULL)
+        for (d = 0; d < sizeof(hands) / sizeof(hands[0]); d++)
         {
-            memmove(at, at + strlen(drop[d]), strlen(at + strlen(drop[d])) + 1);
+            if (strncmp(name, hands[d], strlen(hands[d])) == 0)
+            {
+                memmove(name, name + strlen(hands[d]), strlen(name + strlen(hands[d])) + 1);
+                break;
+            }
+        }
+        if (pass > 0)
+        {
+            break;
+        }
+        for (d = 0; d < sizeof(drop) / sizeof(drop[0]); d++)
+        {
+            char* at;
+
+            while ((at = strstr(name, drop[d])) != NULL)
+            {
+                memmove(at, at + strlen(drop[d]), strlen(at + strlen(drop[d])) + 1);
+            }
         }
     }
     while (name[0] == ' ')
@@ -4008,6 +4111,77 @@ static char const* vrBindOn(sdword b, uword hand)
     return vrBind.name[b][hand][0] != '\0' ? vrBind.name[b][hand] : NULL;
 }
 
+/* PC VR 0.36: left-handed mode on controllers whose two hands differ. The
+   trigger, grip and stick click follow the main hand (vrPhys); a layout that
+   only has one of them on one hand would lose it there, so it is used
+   wherever it is:
+   - add-to-selection with a grip on one hand only (Vive, WMR): that grip;
+   - a single stick click (Vive): the pause / focus one, not follow.
+   Returns the physical hand, or VR_HAND_COUNT for nowhere. */
+static uword vrRoleHand(sdword b, uword role)
+{
+    uword phys = vrPhys(role), other = (uword)(VR_HAND_COUNT - 1 - phys);
+
+    if (!vrLeftHanded)
+    {
+        return phys;
+    }
+    if (b == VR_BIND_GRIP && role == VR_HAND_RIGHT
+        && vrBindOn(b, phys) == NULL && vrBindOn(b, other) != NULL)
+    {
+        return other;
+    }
+    if (b == VR_BIND_STICKCLICK)
+    {
+        bool32 here = vrBindOn(b, phys) != NULL, there = vrBindOn(b, other) != NULL;
+
+        if (role == VR_HAND_LEFT && !here && there)
+        {
+            return other;
+        }
+        if (role == VR_HAND_RIGHT && here && !there)
+        {
+            return VR_HAND_COUNT;
+        }
+    }
+    return phys;
+}
+
+/* PC VR 0.36: is guard on the very control that adds to the selection? On
+   Quest the left grip is guard and, left-handed, also the main hand's grip.
+   Guard then moves to the other grip. Returns the physical hand whose grip
+   stands in for guard, or VR_HAND_COUNT when nothing clashes. */
+static uword vrGuardGripHand(void)
+{
+    uword add = vrRoleHand(VR_BIND_GRIP, VR_HAND_RIGHT);
+    char const* guard;
+    char const* grip;
+
+    if (!vrLeftHanded || add >= VR_HAND_COUNT)
+    {
+        return VR_HAND_COUNT;
+    }
+    guard = vrBindOn(VR_BIND_GUARD, add);
+    grip = vrBindOn(VR_BIND_GRIP, add);
+    if (guard == NULL || grip == NULL || strcmp(guard, grip) != 0
+        || vrBindOn(VR_BIND_GRIP, (uword)(VR_HAND_COUNT - 1 - add)) == NULL)
+    {
+        return VR_HAND_COUNT;
+    }
+    return (uword)(VR_HAND_COUNT - 1 - add);
+}
+
+/* What an action's button is called on a physical hand, once left-handed
+   mode has had its say: the Help tab and controller cards use these. */
+static char const* vrBindShown(sdword b, uword hand)
+{
+    if (b == VR_BIND_GUARD && vrGuardGripHand() < VR_HAND_COUNT)
+    {
+        return hand == vrGuardGripHand() ? vrBindOn(VR_BIND_GRIP, hand) : NULL;
+    }
+    return vrBindOn(b, hand);
+}
+
 /* Every bound button for an action, "L Y" or "L Menu, R B"; "Tablet" when
    the player has left it unbound (callers show that as "not bound") */
 static char const* vrBindText(sdword b, char* out, size_t size)
@@ -4018,7 +4192,7 @@ static char const* vrBindText(sdword b, char* out, size_t size)
     out[0] = '\0';
     for (hand = 0; hand < VR_HAND_COUNT; hand++)
     {
-        char const* name = vrBindOn(b, hand);
+        char const* name = vrBindShown(b, hand);
 
         if (name == NULL)
         {
@@ -4031,7 +4205,8 @@ static char const* vrBindText(sdword b, char* out, size_t size)
         strncat(out, prefix[hand], size - strlen(out) - 1);
         {
             /* on both hands: the first button of each, to fit the row */
-            bool32 both = vrBindOn(b, VR_HAND_LEFT) != NULL && vrBindOn(b, VR_HAND_RIGHT) != NULL;
+            bool32 both = vrBindShown(b, VR_HAND_LEFT) != NULL
+                       && vrBindShown(b, VR_HAND_RIGHT) != NULL;
             char const* slash = both ? strstr(name, " / ") : NULL;
             size_t n = slash != NULL ? (size_t)(slash - name) : strlen(name);
             size_t room = size - strlen(out) - 1;
@@ -4068,6 +4243,24 @@ static void vrPrintFit(sdword x, sdword y, color c, char const* text, sdword wid
         n--;
     }
     vrPrintN(x, y, c, text, n);
+}
+
+/* The button that pauses, spelt out: "left D-Pad Up", "right Thumbstick click" */
+static void vrPauseKeyText(char* out, size_t size)
+{
+    sdword b = vr.pauseOnDpad ? VR_BIND_PAUSE : VR_BIND_STICKCLICK;
+    uword hand = vr.pauseOnDpad ? VR_HAND_LEFT : vrRoleHand(b, VR_HAND_LEFT);
+
+    if (vr.pauseOnDpad && vrBindOn(b, hand) == NULL)
+    {
+        hand = VR_HAND_RIGHT;
+    }
+    if (hand >= VR_HAND_COUNT || vrBindOn(b, hand) == NULL)
+    {
+        snprintf(out, size, "%s", vr.pauseOnDpad ? "pause button" : "stick click");
+        return;
+    }
+    snprintf(out, size, "%s %s", hand == VR_HAND_LEFT ? "left" : "right", vrBindOn(b, hand));
 }
 
 static bool32 vrActionBound(XrAction action, uword hand);
@@ -4140,13 +4333,15 @@ static void vrCardDrawControls(vrcard const* card, sdword top)
             y += lineHeight / 2;
             continue;
         }
-        if (hand == POINT)
+        if (hand == POINT || hand == VIEW)
         {
-            hand = (sdword)vrPhys(VR_HAND_RIGHT);
-        }
-        else if (hand == VIEW)
-        {
-            hand = (sdword)vrPhys(VR_HAND_LEFT);
+            uword role = hand == POINT ? VR_HAND_RIGHT : VR_HAND_LEFT;
+
+            hand = (sdword)vrRoleHand(rows[i].b, role);     /* 0.36 */
+            if (hand >= VR_HAND_COUNT)
+            {
+                continue;               /* this controller has no such button */
+            }
         }
         if (hand == ALL)
         {
@@ -4352,6 +4547,7 @@ typedef enum
     VR_LI_GROUP_SET,        /* PC VR 0.29: value = group number: assign the selection */
     VR_LI_TASKBAR,          /* PC VR 0.29: open / close the game's task bar */
     VR_LI_GUARDPICK,        /* PC VR 0.35: guard from the tablet */
+    VR_LI_QUICKSAVE,        /* PC VR 0.36 */
     VR_LI_TAB,              /* value = tab */
     VR_LI_SETTING_DOWN,     /* value = setting */
     VR_LI_SETTING_UP,
@@ -4843,6 +5039,7 @@ static void vrSettingsSave(void)
         fprintf(file, "%s=%s\n", vrSettingDefs[i].key,
                 vrSettingDefs[i].names[vrSettings[i]]);
     }
+    fprintf(file, "welcomed=%s\n", vr.welcomeDone ? "yes" : "no");
     fclose(file);
 }
 
@@ -4857,8 +5054,12 @@ static void vrSettingsLoad(void)
         vrSettings[i] = vrSettingDefs[i].initial;
     }
     vrSettingsPath(path, sizeof(path));
+    vr.welcomeDone = FALSE;
     if ((file = fopen(path, "rt")) != NULL)
     {
+        /* PC VR 0.36: a settings file without the line is from before the
+           welcome card existed - that player knows their way around */
+        vr.welcomeDone = TRUE;
         while (fgets(line, sizeof(line), file) != NULL)
         {
             char* eq = strchr(line, '=');
@@ -4872,6 +5073,10 @@ static void vrSettingsLoad(void)
             for (end = eq; *end != '\0' && *end != '\n' && *end != '\r'; end++)
                 ;
             *end = '\0';
+            if (strcmp(line, "welcomed") == 0)
+            {
+                vr.welcomeDone = strcmp(eq, "no") != 0;
+            }
             for (i = 0; i < VR_SET_COUNT; i++)
             {
                 if (strcmp(line, vrSettingDefs[i].key) != 0)
@@ -5095,11 +5300,16 @@ static void vrOrdersTabLayout(vrcard const* card, bool32 draw)
     y += 72;
     /* PC VR 0.16: the wheel is gone; Undo had no other home on controllers
        without a d-pad */
-    vrOrdersButton(VRW_CMD_UNDO, "Undo last order", 6, y, 6 + w / 2 - 4, y + 28, draw);
+    vrOrdersButton(VRW_CMD_UNDO, "Undo order", 6, y, 6 + w / 3 - 4, y + 28, draw);
     /* PC VR 0.29: the task bar opens from here only - the screen's bottom
        edge no longer bumps it up as a laser sweeps past */
-    vrListAdd(VR_LI_TASKBAR, 6 + w / 2, y, 6 + w - 4, y + 28, 0, NULL);
-    vrListButton(6 + w / 2, y, 6 + w - 4, y + 28, tbTaskBarActive ? "Close task bar" : "Open task bar",
+    vrListAdd(VR_LI_TASKBAR, 6 + w / 3, y, 6 + 2 * (w / 3) - 4, y + 28, 0, NULL);
+    vrListButton(6 + w / 3, y, 6 + 2 * (w / 3) - 4, y + 28,
+                 tbTaskBarActive ? "Close task bar" : "Open task bar",
+                 vr.listHover == vrListItemCount - 1, draw);
+    /* PC VR 0.36: Homeworld's quick save was on the keyboard only */
+    vrListAdd(VR_LI_QUICKSAVE, 6 + 2 * (w / 3), y, 6 + w - 4, y + 28, 0, NULL);
+    vrListButton(6 + 2 * (w / 3), y, 6 + w - 4, y + 28, "Quick save",
                  vr.listHover == vrListItemCount - 1, draw);
     y += 36;
     if (draw)
@@ -5352,6 +5562,21 @@ static bool32 vrUpdateShipList(XrTime time, bool32 triggerPressed, real32 stickY
             tbForceTaskbar(!tbTaskBarActive);
             changed = TRUE;
             break;
+        case VR_LI_QUICKSAVE:                   /* PC VR 0.36 */
+        {
+            bool32 allowed = vrWorldQuickSaveAllowed();
+
+            changed = allowed && vrWorldQuickSave();
+            vr.infoTitle = changed ? "Game saved" : allowed ? "Save failed" : "Can't save right now";
+            snprintf(vr.infoText, sizeof(vr.infoText), "%s",
+                     changed ? "To come back to this point: Load Game, then Quick Save"
+                     : allowed ? "The save file could not be written"
+                     : "Not allowed at this point in the mission");
+            vr.infoGood = changed;
+            vr.infoUntilMs = SDL_GetTicks() + 4000u;
+            SDL_Log("VR: quick save %s", changed ? "written" : allowed ? "FAILED" : "refused");
+            break;
+        }
         case VR_LI_GUARDPICK:                   /* PC VR 0.35 */
             if (vr.guardPick)
             {
@@ -5423,7 +5648,8 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
                       || vrBindOn(VR_BIND_ATTACK, VR_HAND_RIGHT) != NULL;
     struct { sdword b; char const* what; } rows[] = {
         { VR_BIND_SELECT,     pointer ? "select (hold: box)" : "follow it (drag: focus box)" },
-        { VR_BIND_GRIP,       pointer ? "hold: add to selection" : NULL },
+        { VR_BIND_GRIP,       hand == vrRoleHand(VR_BIND_GRIP, VR_HAND_RIGHT)
+                              ? "hold: add to selection" : NULL },
         { VR_BIND_CONTEXT,    "move: tap, aim, tap" },
         { VR_BIND_ATTACK,     "attack (hold: box)" },
         { VR_BIND_GUARD,      "guard (hold: box)" },
@@ -5435,7 +5661,8 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
                               : attackBound ? "cancel / back / skip"
                               : "cancel / skip (else attack)" },
         { VR_BIND_STICK,      pointer ? "turn / zoom" : "glide (on a ship: zoom)" },
-        { VR_BIND_STICKCLICK, pointer ? "follow the selection"
+        { VR_BIND_STICKCLICK, hand == vrRoleHand(VR_BIND_STICKCLICK, VR_HAND_RIGHT)
+                              ? "follow the selection"
                               : vr.pauseOnDpad ? "focus on selection"
                               : "pause (hold: focus)" },
     };
@@ -5462,7 +5689,7 @@ static void vrCardDrawKeys(vrcard const* card, uword hand)
     y += lh + 4;
     for (i = 0; i < count; i++)
     {
-        char const* name = vrBindOn(rows[i].b, hand);
+        char const* name = vrBindShown(rows[i].b, hand);
 
         if (name == NULL || rows[i].what == NULL)
         {
@@ -5816,10 +6043,17 @@ static bool32 vrActionPressedHand(XrAction action, uword hand)
     XrActionStateBoolean state;
 
     /* PC VR 0.24: trigger, grip and stick click follow the main hand */
-    if (action == vr.selectAction || action == vr.gripAction
-        || action == vr.stickClickAction)
+    if (action == vr.selectAction)
     {
         hand = vrPhys(hand);
+    }
+    else if (action == vr.gripAction || action == vr.stickClickAction)
+    {
+        hand = vrRoleHand(action == vr.gripAction ? VR_BIND_GRIP : VR_BIND_STICKCLICK, hand);
+        if (hand >= VR_HAND_COUNT)
+        {
+            return FALSE;
+        }
     }
 
     if (vrTest.active)
@@ -5886,6 +6120,28 @@ static bool32 vrActionPressedAny(XrAction action, uword* pressedHand)
         }
     }
     return FALSE;
+}
+
+/* PC VR 0.36: guard, minding a grip that left-handed mode gave to
+   add-to-selection. 'grip' is by role, as vrUpdateInput reads it. */
+static bool32 vrGuardPressed(bool32 const* grip)
+{
+    uword stand = vrGuardGripHand();
+    uword hand;
+
+    if (stand >= VR_HAND_COUNT)
+    {
+        return vrActionPressedAny(vr.guardAction, NULL);
+    }
+    for (hand = 0; hand < VR_HAND_COUNT; hand++)
+    {
+        /* a guard button the player bound on the other hand still counts */
+        if (hand == stand && vrActionPressedHand(vr.guardAction, hand))
+        {
+            return TRUE;
+        }
+    }
+    return grip[VR_HAND_LEFT];
 }
 
 static bool32 vrActionBoundAny(XrAction action)
@@ -6266,6 +6522,32 @@ static void vrUpdateInput(XrTime time)
         vr.handGrip[hand] = grip[hand];
     }
     vrLocateHands(time);
+
+    /* PC VR 0.36: the welcome card closes on any trigger, B, or opening the
+       Help tab, and that press does nothing else */
+    if (vr.welcomeUp && !vr.welcomeSwallow)
+    {
+        if (vr.tabletTab == VR_TAB_CONTROLS || select[VR_HAND_LEFT] || select[VR_HAND_RIGHT]
+            || back[VR_HAND_LEFT] || back[VR_HAND_RIGHT])
+        {
+            vr.welcomeUp = FALSE;
+            vr.welcomeDone = TRUE;
+            vr.welcomeSwallow = TRUE;
+            vrSettingsSave();
+            SDL_Log("VR: welcome card closed");
+        }
+    }
+    if (vr.welcomeSwallow)
+    {
+        bool32 held = FALSE;
+
+        for (hand = 0; hand < VR_HAND_COUNT; hand++)
+        {
+            held = held || select[hand] || back[hand];
+            select[hand] = back[hand] = FALSE;
+        }
+        vr.welcomeSwallow = held;
+    }
 
     /* the tablet follows the selection: Ships when something is picked,
        Fleet when it is cleared - unless the player is reading Controls or
@@ -7524,7 +7806,7 @@ static void vrUpdateInput(XrTime time)
            it; dragged, a violet guard box - the selection guards every one of
            your ships inside it. */
         {
-            bool32 guardDown = vrActionPressedAny(vr.guardAction, NULL);
+            bool32 guardDown = vrGuardPressed(grip);
 
             /* PC VR 0.35: the tablet's Guard button arms the right trigger:
                wait for the tap on the tablet to be let go, then the next
@@ -9667,6 +9949,8 @@ bool32 vrActive(void)
     return vr.active;
 }
 
+static Uint32 vrTestAwayUntilMs = 0;
+
 static void vrHandleSessionState(XrEventDataSessionStateChanged const* event)
 {
     XrSessionBeginInfo beginInfo;
@@ -9675,6 +9959,7 @@ static void vrHandleSessionState(XrEventDataSessionStateChanged const* event)
         && event->state != XR_SESSION_STATE_FOCUSED)
     {
         vrReleaseInputCapture();
+        vr.awayPause = TRUE;                /* PC VR 0.36: see vrAwayPauseTick */
     }
     vr.state = event->state;
     SDL_Log("VR: session state -> %d", (int)event->state);
@@ -9713,6 +9998,32 @@ static void vrHandleSessionState(XrEventDataSessionStateChanged const* event)
     }
 }
 
+/* Test aid (PC VR 0.36): "do away <seconds>" in the input script acts out the
+   dashboard opening and closing again. */
+static void vrTestAwayTick(void)
+{
+    XrEventDataSessionStateChanged event;
+
+    if (!vrTest.active || (vrTest.awaySeconds <= 0.0f && vrTestAwayUntilMs == 0))
+    {
+        return;
+    }
+    memset(&event, 0, sizeof(event));
+    if (vrTest.awaySeconds > 0.0f && vr.state == XR_SESSION_STATE_FOCUSED)
+    {
+        vrTestAwayUntilMs = SDL_GetTicks() + (Uint32)(vrTest.awaySeconds * 1000.0f);
+        vrTest.awaySeconds = 0.0f;
+        event.state = XR_SESSION_STATE_VISIBLE;
+        vrHandleSessionState(&event);
+    }
+    else if (vrTestAwayUntilMs != 0 && (sdword)(SDL_GetTicks() - vrTestAwayUntilMs) > 0)
+    {
+        vrTestAwayUntilMs = 0;
+        event.state = XR_SESSION_STATE_FOCUSED;
+        vrHandleSessionState(&event);
+    }
+}
+
 /* Which controller layout the runtime matched, per hand. The first thing
    to look at in a log when a button does nothing. */
 static void vrLogInteractionProfiles(void)
@@ -9743,6 +10054,32 @@ static void vrLogInteractionProfiles(void)
         xrPathToString(vr.instance, state.interactionProfile, sizeof(name), &length, name);
         SDL_Log("VR: %s hand: controller profile %s",
                 hand == VR_HAND_LEFT ? "left" : "right", name);
+    }
+}
+
+/* PC VR 0.36: with the SteamVR dashboard open or the headset off, input
+   stops but the battle used to carry on without the player. Pause it, as
+   soon as the game allows, and leave it paused: coming back to a fight
+   already moving is worse than one button. Coming back before it could be
+   paused (a cutscene) drops the request. */
+static void vrAwayPauseTick(void)
+{
+    bool32 was = universePause;
+
+    if (!vr.awayPause)
+    {
+        return;
+    }
+    if (vr.state == XR_SESSION_STATE_FOCUSED || !gameIsRunning)
+    {
+        vr.awayPause = FALSE;
+        return;
+    }
+    if (vrWorldPauseAway())
+    {
+        vr.awayPause = FALSE;
+        SDL_Log("VR: player away (session state %d) - %s", (int)vr.state,
+                was ? "already paused" : "paused the game");
     }
 }
 
@@ -9865,6 +10202,8 @@ static void vrFrameInner(void)
 #endif
 
     vrPollEvents();
+    vrTestAwayTick();
+    vrAwayPauseTick();
     if (!vr.sessionRunning)
     {
         return;
@@ -9981,6 +10320,7 @@ static void vrFrameInner(void)
         vrKeysDraw();
         vrDrawPausedBanner();
         vrDrawNoticeBanner();
+        vrDrawWelcomeCard();
         vrDrawPanelReticle();
 
         memset(&acquireInfo, 0, sizeof(acquireInfo));

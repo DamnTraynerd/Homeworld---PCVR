@@ -219,8 +219,10 @@ taskhandle taskStartName(taskfunction function, char *name,
     newTask->context = NULL;
     newTask->name = name;
     newTask->ticks = 0;         //no residual ticks
+    newTask->partTicks = 0.0;
     dbgAssertOrIgnore(period * taskFrequency < (real32)SDWORD_Max);
     newTask->ticksPerCall = (udword)(period * taskFrequency);
+    newTask->exactTicks = (double)period * (double)taskFrequency;
 
     function(&newTask->context);
 
@@ -340,13 +342,20 @@ sdword taskExecuteAllPending(sdword ticks)
         }
         else
         {                       //else it's a real-time task
+            /* PC VR 0.36: a tick is a whole millisecond, and the 64 Hz
+               universe's 15.625 ms period was being cut to 15, so the whole
+               game (and its cutscenes) ran 4% fast. Keep the fraction. */
+            taskdata *task = taskData[taskCurrentTask];
+
             //add leftover ticks from last frame
-            tLocalTicks = tTicks + taskData[taskCurrentTask]->ticks;
+            task->partTicks += (double)tTicks;
+            taskNumberCalls = (sdword)(task->partTicks / task->exactTicks);
             //save leftover ticks for next frame
-            taskData[taskCurrentTask]->ticks =
-                tLocalTicks % taskData[taskCurrentTask]->ticksPerCall;
-            taskNumberCalls =
-                tLocalTicks / taskData[taskCurrentTask]->ticksPerCall;
+            task->partTicks -= (double)taskNumberCalls * task->exactTicks;
+            if (task->partTicks < 0.0)
+            {
+                task->partTicks = 0.0;
+            }
 #if TASK_MAX_TICKS
             taskNumberCalls = min(taskNumberCalls, TSK_MaxTicks);
 #endif //TASK_MAX_TICKS
@@ -522,6 +531,7 @@ real32 taskPeriodSet(taskhandle handle, real32 period)
     dbgAssertOrIgnore(taskData[handle] != NULL);
     old = (real32)taskData[handle]->ticksPerCall / taskFrequency;
     taskData[handle]->ticksPerCall = (udword)(period * taskFrequency);
+    taskData[handle]->exactTicks = (double)period * (double)taskFrequency;
     return(old);
 }
 
